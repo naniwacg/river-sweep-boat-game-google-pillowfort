@@ -1,0 +1,825 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="pillowfort:mobile-ready">
+  <title>河川清掃クルーズ</title>
+  <script src="https://www.gstatic.com/pillowfort/storage/v1.js" crossorigin="anonymous"></script><script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+      "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs"
+    }
+  }
+  </script>
+  <style>
+    @font-face {
+      font-family: 'LilitaOne';
+      src: url('assets/fonts/LilitaOne-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'VarelaRound';
+      src: url('assets/fonts/VarelaRound-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    :root {
+      --font-display: 'LilitaOne', 'Hiragino Maru Gothic ProN', 'Yu Gothic UI', 'Meiryo', sans-serif;
+      --font-body: 'VarelaRound', 'Hiragino Maru Gothic ProN', 'Yu Gothic UI', 'Meiryo', sans-serif;
+      --ocean-deep: #0b4f6c;
+      --ocean-mid: #107e9e;
+      --ocean-bright: #1cc5dc;
+      --sun-gold: #ffd13b;
+      --sun-orange: #ff8c24;
+      --coral: #ff4d4f;
+      --leaf-green: #2cc76f;
+      --cream: #fffdf5;
+      --panel-bg: rgba(11, 56, 78, 0.82);
+      --panel-border: rgba(255, 255, 255, 0.32);
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      background: #42b8d8;
+      font-family: var(--font-body);
+      color: var(--cream);
+    }
+
+    #game-canvas {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
+      touch-action: none;
+    }
+
+    #ui-root {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+      overflow: hidden;
+    }
+
+    /* ---------------- HUD ---------------- */
+    #hud {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: clamp(10px, 2vw, 18px) clamp(12px, 2.4vw, 22px);
+      display: grid;
+      grid-template-columns: 1fr minmax(170px, 1.35fr) 1fr;
+      align-items: start;
+      gap: 10px;
+      transition: opacity 0.25s ease;
+    }
+
+    #hud.hidden {
+      opacity: 0;
+      visibility: hidden;
+    }
+
+    .hud-card {
+      background: var(--panel-bg);
+      border: 2px solid var(--panel-border);
+      border-radius: 16px;
+      padding: 8px 14px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 6px 18px rgba(5, 34, 48, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    }
+
+    .hud-left {
+      justify-self: start;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 120px;
+    }
+
+    .hud-center {
+      justify-self: center;
+      width: 100%;
+      max-width: 340px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .hud-right {
+      justify-self: end;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .hud-label {
+      font-size: clamp(11px, 1.5vw, 13px);
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #a9ecff;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+      line-height: 1.1;
+    }
+
+    .hud-value {
+      font-family: var(--font-display);
+      font-size: clamp(22px, 3vw, 30px);
+      line-height: 1.05;
+      color: #ffffff;
+      text-shadow: 0 2px 4px rgba(0, 0, 0, 0.55);
+      white-space: nowrap;
+    }
+
+    .hud-unit {
+      font-family: var(--font-body);
+      font-size: clamp(12px, 1.6vw, 15px);
+      font-weight: 700;
+      margin-left: 3px;
+      color: #d8f8ff;
+    }
+
+    #combo-badge {
+      display: inline-block;
+      align-self: flex-start;
+      background: linear-gradient(135deg, #ffd13b, #ff8c24);
+      color: #3a1a00;
+      font-weight: 800;
+      font-size: 12px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      box-shadow: 0 2px 8px rgba(255, 140, 36, 0.45);
+      opacity: 0;
+      transform: scale(0.8);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    #combo-badge.visible {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .goal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .progress-track {
+      position: relative;
+      height: 12px;
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    #progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #1cc5dc, #2cc76f, #ffd13b);
+      transition: width 0.08s linear;
+    }
+
+    #time-card.low-time {
+      border-color: #ff6b6b;
+      background: rgba(130, 22, 28, 0.86);
+      animation: pulseWarn 0.7s ease-in-out infinite alternate;
+    }
+
+    @keyframes pulseWarn {
+      from { transform: scale(1); }
+      to { transform: scale(1.04); }
+    }
+
+    .icon-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      border: 2px solid var(--panel-border);
+      background: var(--panel-bg);
+      color: var(--cream);
+      font-size: 20px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 12px rgba(5, 34, 48, 0.35);
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      background: rgba(20, 92, 122, 0.92);
+      transform: translateY(-1px);
+    }
+
+    .icon-btn:active {
+      transform: scale(0.94);
+    }
+
+    /* ---------------- Floating Score Popups ---------------- */
+    #popups-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .score-popup {
+      position: absolute;
+      left: 0;
+      top: 0;
+      font-family: var(--font-display);
+      font-size: clamp(22px, 3vw, 32px);
+      font-weight: 800;
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+      text-shadow: 0 3px 0 rgba(0, 35, 50, 0.85), 0 5px 12px rgba(0, 0, 0, 0.45);
+      animation: popupRise 0.88s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .score-popup.bottle { color: #74f2ff; }
+    .score-popup.can { color: #ff8e72; }
+    .score-popup.tire { color: #ffe047; font-size: clamp(28px, 3.6vw, 40px); }
+    .score-popup.hit { color: #ff4d4f; font-size: clamp(24px, 3.2vw, 34px); }
+    .score-popup.dock { color: #ffe047; font-size: clamp(26px, 3.5vw, 38px); }
+
+    @keyframes popupRise {
+      0% { opacity: 0; transform: translate(-50%, -20%) scale(0.55); }
+      18% { opacity: 1; transform: translate(-50%, -65%) scale(1.14); }
+      75% { opacity: 1; transform: translate(-50%, -130%) scale(1.0); }
+      100% { opacity: 0; transform: translate(-50%, -180%) scale(0.9); }
+    }
+
+    /* ---------------- Overlays (Title & Result) ---------------- */
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      pointer-events: auto;
+      background: radial-gradient(circle at 50% 45%, rgba(8, 52, 74, 0.16), rgba(5, 32, 48, 0.56));
+      transition: opacity 0.12s ease;
+    }
+
+    #title-screen {
+      justify-content: flex-start;
+      padding-top: clamp(22px, 5vh, 46px);
+    }
+
+    .overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+      visibility: hidden;
+    }
+
+    .menu-frame {
+      width: min(504px, 94vw);
+      background: linear-gradient(170deg, rgba(10, 66, 92, 0.93), rgba(6, 40, 62, 0.96));
+      border: 3px solid rgba(164, 240, 255, 0.58);
+      border-radius: 24px;
+      padding: clamp(16px, 2.8vw, 24px) clamp(18px, 3.5vw, 28px);
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(3, 24, 38, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.28);
+      backdrop-filter: blur(8px);
+    }
+
+    .title-ribbon {
+      display: inline-block;
+      background: linear-gradient(90deg, #1cc5dc, #2cc76f);
+      color: #06313e;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      padding: 4px 14px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+
+    .game-title {
+      margin: 0 0 8px;
+      font-family: var(--font-display);
+      font-size: clamp(32px, 5.5vw, 48px);
+      line-height: 1.12;
+      color: #ffffff;
+      text-shadow: 0 4px 0 #084863, 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+
+    .game-subtitle {
+      margin: 0 0 18px;
+      font-size: clamp(14px, 2vw, 16px);
+      color: #d0f4ff;
+      line-height: 1.5;
+    }
+
+    .legend-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .legend-item {
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 12px;
+      padding: 7px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .legend-pts {
+      font-family: var(--font-display);
+      font-size: 16px;
+    }
+    .pts-bottle { color: #74f2ff; }
+    .pts-can { color: #ff9c7a; }
+    .pts-tire { color: #ffe047; }
+    .pts-pier { color: #ff6b6b; }
+
+    .controls-hint {
+      font-size: 13px;
+      color: #b7ebff;
+      margin-bottom: 18px;
+      background: rgba(0, 0, 0, 0.22);
+      padding: 7px 12px;
+      border-radius: 10px;
+    }
+
+    .best-score-line {
+      font-size: 14px;
+      font-weight: 700;
+      color: #ffe047;
+      margin-bottom: 14px;
+    }
+
+    .primary-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 210px;
+      padding: 14px 34px;
+      border-radius: 999px;
+      border: 3px solid #fff3b0;
+      background: linear-gradient(180deg, #ffda44 0%, #ff9b19 100%);
+      color: #3a1900;
+      font-family: var(--font-body);
+      font-size: clamp(19px, 2.8vw, 23px);
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      box-shadow: 0 7px 0 #b85d00, 0 12px 24px rgba(0, 0, 0, 0.35);
+      transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.15s ease;
+    }
+
+    .primary-btn:hover {
+      filter: brightness(1.06);
+      transform: translateY(-2px);
+      box-shadow: 0 9px 0 #b85d00, 0 15px 28px rgba(0, 0, 0, 0.38);
+    }
+
+    .primary-btn:active {
+      transform: translateY(4px);
+      box-shadow: 0 3px 0 #b85d00, 0 6px 12px rgba(0, 0, 0, 0.3);
+    }
+
+    /* ---------------- Result Screen ---------------- */
+    .result-stats {
+      background: rgba(0, 0, 0, 0.24);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      padding: 12px 16px;
+      margin: 14px 0 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      text-align: left;
+    }
+
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+      color: #ddf7ff;
+    }
+
+    .stat-row.total {
+      border-top: 1px solid rgba(255, 255, 255, 0.22);
+      padding-top: 8px;
+      margin-top: 2px;
+      font-size: 17px;
+      font-weight: 800;
+      color: #ffe047;
+    }
+
+    .stat-num {
+      font-family: var(--font-display);
+      font-size: 19px;
+      color: #ffffff;
+    }
+
+    .stat-row.total .stat-num {
+      font-size: 26px;
+      color: #ffe047;
+    }
+
+    .stage-selector {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .stage-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      padding: 9px 10px;
+      border-radius: 14px;
+      border: 2px solid rgba(164, 240, 255, 0.34);
+      background: rgba(255, 255, 255, 0.08);
+      color: #d0f4ff;
+      font-family: var(--font-body);
+      font-size: clamp(12px, 1.8vw, 14px);
+      font-weight: 800;
+      line-height: 1.25;
+      text-align: center;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .stage-btn:hover {
+      background: rgba(28, 197, 220, 0.22);
+      border-color: rgba(164, 240, 255, 0.72);
+      transform: translateY(-1px);
+    }
+
+    .stage-btn.active {
+      background: linear-gradient(180deg, rgba(28, 197, 220, 0.42), rgba(16, 126, 158, 0.62));
+      border-color: #ffd13b;
+      color: #ffffff;
+      box-shadow: 0 0 0 2px rgba(255, 209, 59, 0.28), 0 6px 14px rgba(0, 0, 0, 0.28);
+    }
+
+    .stage-tag {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #9beeff;
+      margin-bottom: 2px;
+    }
+
+    .stage-btn.active .stage-tag {
+      color: #ffe047;
+    }
+
+    .hud-stage-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+
+    .hud-stage-pill {
+      font-size: clamp(10px, 1.3vw, 12px);
+      font-weight: 800;
+      color: #ffe047;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .hud-weather-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: clamp(10px, 1.25vw, 11.5px);
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+      line-height: 1.2;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+    }
+
+    .hud-weather-pill svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+    }
+
+    .hud-weather-pill.weather-sunny {
+      background: rgba(255, 209, 59, 0.24);
+      border-color: rgba(255, 224, 102, 0.68);
+      color: #fff3b0;
+    }
+
+    .hud-weather-pill.weather-sunset {
+      background: rgba(255, 122, 69, 0.30);
+      border-color: rgba(255, 174, 102, 0.72);
+      color: #ffd8b0;
+    }
+
+    .hud-weather-pill.weather-night {
+      background: rgba(58, 86, 168, 0.42);
+      border-color: rgba(162, 198, 255, 0.65);
+      color: #dcebff;
+    }
+
+    .hud-weather-pill.weather-rain {
+      background: rgba(96, 148, 176, 0.36);
+      border-color: rgba(176, 224, 245, 0.62);
+      color: #d8f4ff;
+    }
+
+    .result-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .secondary-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 124px;
+      padding: 12px 20px;
+      border-radius: 999px;
+      border: 2px solid rgba(164, 240, 255, 0.62);
+      background: rgba(12, 74, 102, 0.85);
+      color: #ffffff;
+      font-family: var(--font-body);
+      font-size: clamp(15px, 2.2vw, 17px);
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      box-shadow: 0 5px 0 rgba(4, 34, 52, 0.85), 0 8px 16px rgba(0, 0, 0, 0.28);
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+
+    .secondary-btn:hover {
+      background: rgba(20, 104, 138, 0.94);
+      transform: translateY(-1px);
+    }
+
+    .secondary-btn:active {
+      transform: translateY(3px);
+      box-shadow: 0 2px 0 rgba(4, 34, 52, 0.85);
+    }
+
+    .secondary-btn.hidden,
+    .primary-btn.hidden {
+      display: none;
+    }
+
+    .title-mute-wrap {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+    }
+
+    @media (max-width: 640px) {
+      #hud {
+        grid-template-columns: 1fr 1.2fr auto;
+        gap: 6px;
+        padding: 8px 10px;
+      }
+      .hud-card {
+        padding: 6px 9px;
+        border-radius: 12px;
+      }
+      .hud-left {
+        min-width: 0;
+      }
+      .legend-grid {
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .legend-item {
+        font-size: 12px;
+        padding: 6px 8px;
+      }
+    }
+
+    @media (max-height: 500px) {
+      #title-screen {
+        justify-content: center;
+        padding: 8px 12px;
+      }
+      .menu-frame {
+        width: min(560px, 94vw);
+        padding: 10px 16px;
+        border-radius: 18px;
+      }
+      .title-ribbon {
+        font-size: 10px;
+        padding: 2px 10px;
+        margin-bottom: 4px;
+      }
+      .game-title {
+        font-size: 24px;
+        margin-bottom: 4px;
+      }
+      .game-subtitle {
+        font-size: 11px;
+        margin-bottom: 6px;
+      }
+      .stage-selector {
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .stage-btn {
+        padding: 5px 8px;
+        font-size: 12px;
+      }
+      .stage-tag {
+        display: inline;
+        margin-right: 4px;
+        font-size: 10px;
+      }
+      .legend-grid {
+        grid-template-columns: repeat(4, 1fr);
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .legend-item {
+        font-size: 11px;
+        padding: 4px 7px;
+      }
+      .legend-pts {
+        font-size: 13px;
+      }
+      .controls-hint {
+        font-size: 11px;
+        padding: 4px 10px;
+        margin-bottom: 6px;
+      }
+      .best-score-line {
+        font-size: 12px;
+        margin-bottom: 6px;
+      }
+      .result-stats {
+        padding: 8px 12px;
+        margin: 8px 0 10px;
+        gap: 4px;
+      }
+      .stat-row {
+        font-size: 12px;
+      }
+      .stat-num {
+        font-size: 15px;
+      }
+      .stat-row.total .stat-num {
+        font-size: 20px;
+      }
+      .primary-btn {
+        min-width: 160px;
+        padding: 8px 22px;
+        font-size: 16px;
+        box-shadow: 0 4px 0 #b85d00, 0 8px 16px rgba(0, 0, 0, 0.3);
+      }
+      .secondary-btn {
+        min-width: 108px;
+        padding: 8px 16px;
+        font-size: 14px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <div id="ui-root">
+    <!-- In-Game HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-left">
+        <div class="hud-card">
+          <div class="hud-label">スコア</div>
+          <div class="hud-value" id="hud-score">0</div>
+        </div>
+        <div id="combo-badge">2連続！</div>
+      </div>
+
+      <div class="hud-center hud-card">
+        <div class="goal-header">
+          <div>
+            <div class="hud-stage-row">
+              <div class="hud-stage-pill" id="hud-stage-label">ステージ1：自然の川</div>
+              <span class="hud-weather-pill weather-sunny" id="hud-weather-badge">晴れ</span>
+            </div>
+            <span class="hud-label">ゴールまで</span>
+          </div>
+          <span class="hud-value" id="hud-distance">1200<span class="hud-unit">m</span></span>
+        </div>
+        <div class="progress-track">
+          <div id="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="hud-card" id="time-card">
+          <div class="hud-label">のこり時間</div>
+          <div class="hud-value" id="hud-time">75.0<span class="hud-unit">秒</span></div>
+        </div>
+        <button id="mute-btn" class="icon-btn" type="button" aria-label="音量切り替え">🔊</button>
+      </div>
+    </div>
+
+    <!-- Floating Popups -->
+    <div id="popups-layer"></div>
+
+    <!-- Title Screen -->
+    <div id="title-screen" class="overlay">
+      <div class="title-mute-wrap">
+        <button id="title-mute-btn" class="icon-btn" type="button" aria-label="音量切り替え">🔊</button>
+      </div>
+      <div class="menu-frame">
+        <div class="title-ribbon">エコ・リバーアドベンチャー</div>
+        <h1 class="game-title">河川清掃クルーズ</h1>
+        <p class="game-subtitle" id="title-subtitle">川に浮かぶごみを集めながら、岩場や中洲をよけてゴールを目指そう！</p>
+
+        <div class="stage-selector" role="group" aria-label="ステージ選択">
+          <button id="stage-btn-nature" class="stage-btn active" type="button" data-stage="nature">
+            <span class="stage-tag">ステージ1</span>自然の川
+          </button>
+          <button id="stage-btn-residential" class="stage-btn" type="button" data-stage="residential">
+            <span class="stage-tag">ステージ2</span>住宅街の川
+          </button>
+          <button id="stage-btn-urban" class="stage-btn" type="button" data-stage="urban">
+            <span class="stage-tag">ステージ3</span>都会の川
+          </button>
+        </div>
+
+        <div class="legend-grid">
+          <div class="legend-item"><span>ペットボトル</span><span class="legend-pts pts-bottle">+10</span></div>
+          <div class="legend-item"><span>空き缶</span><span class="legend-pts pts-can">+20</span></div>
+          <div class="legend-item"><span>古タイヤ</span><span class="legend-pts pts-tire">+50</span></div>
+          <div class="legend-item"><span id="legend-obstacle-name">岩場・中洲</span><span class="legend-pts pts-pier">-3秒</span></div>
+        </div>
+
+        <div class="controls-hint">操縦：← → キー / A・D キー / 画面ドラッグ</div>
+        <div class="best-score-line" id="title-best-score"></div>
+
+        <button id="start-btn" class="primary-btn" type="button">スタート</button>
+      </div>
+    </div>
+
+    <!-- Result Screen (Stage Clear / Time Up) -->
+    <div id="result-screen" class="overlay hidden">
+      <div class="menu-frame">
+        <div class="title-ribbon" id="result-badge">クリーン達成！</div>
+        <h2 class="game-title" id="result-title">ステージクリア！</h2>
+        <p class="game-subtitle" id="result-subtitle">川がとてもきれいになりました！</p>
+
+        <div class="result-stats">
+          <div class="stat-row"><span>ペットボトル (+10)</span><span class="stat-num" id="stat-bottles">0 個</span></div>
+          <div class="stat-row"><span>空き缶 (+20)</span><span class="stat-num" id="stat-cans">0 個</span></div>
+          <div class="stat-row"><span>古タイヤ (+50)</span><span class="stat-num" id="stat-tires">0 個</span></div>
+          <div class="stat-row" id="row-time-bonus"><span>タイムボーナス</span><span class="stat-num" id="stat-bonus">+0</span></div>
+          <div class="stat-row total"><span>合計スコア</span><span class="stat-num" id="stat-total">0</span></div>
+          <div class="stat-row"><span>ハイスコア</span><span class="stat-num" id="stat-best">0</span></div>
+        </div>
+
+        <div class="result-actions">
+          <button id="next-stage-btn" class="primary-btn hidden" type="button">次のステージへ</button>
+          <button id="retry-btn" class="primary-btn" type="button">もう一度</button>
+          <button id="title-btn" class="secondary-btn" type="button">タイトルへ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="dist/bundle.js"></script>
+</body>
+</html>
