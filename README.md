@@ -1,4 +1,4 @@
-# River Sweep Boat Game (河川清掃船ゲーム)
+# 河川清掃船ゲーム Pillowfort版 (River Sweep Boat Game)
 <img width="960" height="540" alt="image" src="https://github.com/user-attachments/assets/eb59bb35-b6a9-4b9c-be3c-7faf05b213ef" />
 
 Google Labs の AI ゲーム制作ツール **Pillowfort** を使用して制作した、河川清掃船をテーマにしたブラウザゲームです。
@@ -7,13 +7,12 @@ Google Labs の AI ゲーム制作ツール **Pillowfort** を使用して制作
 
 ## 🚢 概要 (Overview)
 
-- 清掃船を左右に操作して河川に浮かぶゴミを回収するゲームです。 
+- 清掃船を左右に操作して河川に浮かぶゴミを回収し、ハイスコアを目指します。
 - ステージ開始時に天候がランダム選択されます。
 - 障害物に衝突すると清掃船はダメージを受けて耐久値が下がります。耐久値が0になるとゲームオーバーです。
 
 ## 🎮 遊び方・操作方法 (How to Play)
 - **移動（左右移動のみ）**: `A` `D` または `矢印キー (← →)` または `マウス左ボタンドラッグ`
-- **ルール**: 川に流れているゴミを回収し、ハイスコアを目指します。
 
 ## 📁 ディレクトリ構成 (Project Structure)
 Google Pillowfort のエクスポート機能により書き出されたプロジェクトファイルで構成されています。
