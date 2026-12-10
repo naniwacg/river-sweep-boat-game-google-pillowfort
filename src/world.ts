@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { STAGES, type ObstacleKind, type StageId, type TrashKind, type WeatherId } from './types';
 
 export interface LoadedModels {
@@ -50,9 +51,31 @@ interface SceneryProp {
   hideNearDock?: boolean;
 }
 
-interface FoamStreak {
-  mesh: THREE.Mesh;
+interface InstancedPropItem {
+  y: number;
+  z: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  side: -1 | 1;
   laneX: number;
+  alignToRiver: boolean;
+  baseYaw: number;
+  hideNearDock: boolean;
+}
+
+interface InstancedPropBatch {
+  meshes: THREE.InstancedMesh[];
+  items: InstancedPropItem[];
+  haloMesh?: THREE.InstancedMesh;
+  haloOffsetY?: number;
+}
+
+interface FoamStreak {
+  z: number;
+  laneX: number;
+  scaleX: number;
+  scaleY: number;
   speedMult: number;
 }
 
@@ -73,8 +96,7 @@ interface RainDrop {
 }
 
 interface RainRipple {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  z: number;
   age: number;
   maxAge: number;
   maxScale: number;
@@ -101,6 +123,7 @@ export class RiverWorld {
   private redBrickTex!: THREE.Texture;
   private riverMat!: THREE.MeshStandardMaterial;
   private foamStreakMat!: THREE.MeshBasicMaterial;
+  private foamStreakMesh!: THREE.InstancedMesh;
   private hemiLight!: THREE.HemisphereLight;
   private sun!: THREE.DirectionalLight;
   private sunBaseOffset = new THREE.Vector3(18, 32, 16);
@@ -146,23 +169,37 @@ export class RiverWorld {
   private trashGlowMats: THREE.MeshStandardMaterial[] = [];
   private streetlampHalos: THREE.Mesh[] = [];
   private streetlampHaloMat!: THREE.MeshBasicMaterial;
+  private urbanStreetlampHaloMesh: THREE.InstancedMesh | null = null;
 
   // Rain 3D streaks & river surface ripples
   private rainLines!: THREE.LineSegments;
   private rainPositions!: Float32Array;
   private rainDrops: RainDrop[] = [];
   private rainRipples: RainRipple[] = [];
+  private rainRippleMesh!: THREE.InstancedMesh;
 
   private curvedRibbons: CurvedRibbon[] = [];
   private natureProps: SceneryProp[] = [];
   private residentialProps: SceneryProp[] = [];
   private urbanProps: SceneryProp[] = [];
+  private urbanInstancedBatches: InstancedPropBatch[] = [];
   private foamStreaks: FoamStreak[] = [];
   private particles: Particle[] = [];
   private particleGeo: THREE.IcosahedronGeometry;
+  private particleMatCache = new Map<number, THREE.MeshBasicMaterial>();
+  private wakeMat!: THREE.MeshBasicMaterial;
   private wakeTimer = 0;
   private waterTime = 0;
   private boatMaterials: THREE.MeshStandardMaterial[] = [];
+
+  // Reusable scratch objects to avoid per-frame allocations
+  private readonly _dummyPos = new THREE.Vector3();
+  private readonly _dummyQuat = new THREE.Quaternion();
+  private readonly _dummyScale = new THREE.Vector3();
+  private readonly _dummyMat = new THREE.Matrix4();
+  private readonly _dummyEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _dummyColor = new THREE.Color();
+  private readonly _yAxis = new THREE.Vector3(0, 1, 0);
 
   constructor(canvas: HTMLCanvasElement) {
     this.scene = new THREE.Scene();
@@ -200,6 +237,11 @@ export class RiverWorld {
     this.scene.add(this.urbanSceneryGroup);
 
     this.particleGeo = new THREE.IcosahedronGeometry(0.18, 0);
+    this.wakeMat = new THREE.MeshBasicMaterial({
+      color: 0xe8fcff,
+      transparent: true,
+      opacity: 0.72,
+    });
     this.streetlampHaloMat = new THREE.MeshBasicMaterial({
       color: 0xffe09a,
       transparent: true,
@@ -438,9 +480,7 @@ export class RiverWorld {
     // Rain particles & ripples visibility
     const isRain = weather === 'rain';
     this.rainLines.visible = isRain;
-    for (const rp of this.rainRipples) {
-      rp.mesh.visible = isRain;
-    }
+    this.rainRippleMesh.visible = isRain;
 
     // Boat headlight, beam & deck lantern
     const isNight = weather === 'night';
@@ -462,6 +502,9 @@ export class RiverWorld {
     this.streetlampHaloMat.opacity = isNight ? 0.56 : isSunset ? 0.34 : 0.22;
     for (const halo of this.streetlampHalos) {
       halo.visible = showHalos;
+    }
+    if (this.urbanStreetlampHaloMesh) {
+      this.urbanStreetlampHaloMesh.visible = showHalos;
     }
 
     // Emissive material intensity updates across all stages
@@ -786,17 +829,27 @@ export class RiverWorld {
       [-30, 13, 46, 12], [-14, 14, 54, 12], [2, 16, 40, 12], [18, 15, 62, 14],
       [34, 14, 48, 12], [50, 18, 56, 14], [68, 15, 44, 13], [86, 16, 52, 14],
     ];
+    const metroGeoBuckets: THREE.BufferGeometry[][] = metroMats.map(() => []);
     for (let i = 0; i < metroSpecs.length; i++) {
       const [bx, bw, bh, bd] = metroSpecs[i];
-      const tower = new THREE.Mesh(
-        new THREE.BoxGeometry(bw, bh, bd),
-        metroMats[i % metroMats.length],
-      );
-      tower.position.set(bx, bh * 0.5 - 1, -152 - (i % 3) * 6);
-      this.urbanHorizonGroup.add(tower);
+      const g = new THREE.BoxGeometry(bw, bh, bd);
+      g.translate(bx, bh * 0.5 - 1, -152 - (i % 3) * 6);
+      metroGeoBuckets[i % metroMats.length].push(g);
+    }
+    for (let m = 0; m < metroMats.length; m++) {
+      const bucket = metroGeoBuckets[m];
+      if (bucket.length === 0) continue;
+      const merged = mergeGeometries(bucket, false);
+      for (const g of bucket) g.dispose();
+      if (merged) {
+        const mesh = new THREE.Mesh(merged, metroMats[m]);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        this.urbanHorizonGroup.add(mesh);
+      }
     }
 
-    // Shared stylized puffy low-poly clouds high in the sky
+    // Shared stylized puffy low-poly clouds high in the sky (single InstancedMesh)
     const cloudMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.85,
@@ -811,24 +864,33 @@ export class RiverWorld {
       [-10, 29, -118, 1.6],
       [75, 27, -95, 1.5],
     ];
+    const cloudOffsets = [
+      [0, 0, 0, 3.2],
+      [-2.8, -0.4, 0.4, 2.3],
+      [2.7, -0.3, -0.3, 2.4],
+      [0.4, 1.1, 0.2, 2.1],
+    ];
+    const cloudGeo = new THREE.IcosahedronGeometry(1, 1);
+    const cloudInstanced = new THREE.InstancedMesh(
+      cloudGeo,
+      cloudMat,
+      cloudSpots.length * cloudOffsets.length,
+    );
+    cloudInstanced.castShadow = false;
+    cloudInstanced.receiveShadow = false;
+    cloudInstanced.frustumCulled = false;
+    let cIdx = 0;
     for (const [cx, cy, cz, sc] of cloudSpots) {
-      const g = new THREE.Group();
-      const offsets = [
-        [0, 0, 0, 3.2],
-        [-2.8, -0.4, 0.4, 2.3],
-        [2.7, -0.3, -0.3, 2.4],
-        [0.4, 1.1, 0.2, 2.1],
-      ];
-      for (const [ox, oy, oz, rad] of offsets) {
-        const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(rad, 1), cloudMat);
-        puff.position.set(ox, oy, oz);
-        puff.scale.set(1.2, 0.65, 0.9);
-        g.add(puff);
+      for (const [ox, oy, oz, rad] of cloudOffsets) {
+        this._dummyPos.set(cx + ox * sc, cy + oy * sc, cz + oz * sc);
+        this._dummyQuat.identity();
+        this._dummyScale.set(1.2 * rad * sc, 0.65 * rad * sc, 0.9 * rad * sc);
+        this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+        cloudInstanced.setMatrixAt(cIdx++, this._dummyMat);
       }
-      g.position.set(cx, cy, cz);
-      g.scale.setScalar(sc);
-      this.horizonGroup.add(g);
     }
+    cloudInstanced.instanceMatrix.needsUpdate = true;
+    this.horizonGroup.add(cloudInstanced);
   }
 
   private setupBoatLighting(): void {
@@ -918,31 +980,44 @@ export class RiverWorld {
     this.rainLines.frustumCulled = false;
     this.scene.add(this.rainLines);
 
-    // Expanding river surface rain ripples
-    const rippleGeo = new THREE.RingGeometry(0.14, 0.24, 14);
+    // Expanding river surface rain ripples (single InstancedMesh)
+    const rippleCount = 26;
+    const rippleGeo = new THREE.RingGeometry(0.14, 0.24, 12);
     rippleGeo.rotateX(-Math.PI / 2);
+    const rippleMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.48,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.rainRippleMesh = new THREE.InstancedMesh(rippleGeo, rippleMat, rippleCount);
+    this.rainRippleMesh.visible = false;
+    this.rainRippleMesh.frustumCulled = false;
+    this.scene.add(this.rainRippleMesh);
     this.rainRipples = [];
-    for (let i = 0; i < 26; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xd8f4ff,
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(rippleGeo, mat);
-      mesh.position.set(0, 0.045, -10 - Math.random() * 42);
-      mesh.visible = false;
-      this.scene.add(mesh);
+    for (let i = 0; i < rippleCount; i++) {
       const maxAge = 0.35 + Math.random() * 0.25;
+      const z = -10 - Math.random() * 42;
       this.rainRipples.push({
-        mesh,
-        mat,
+        z,
         age: Math.random() * maxAge,
         maxAge,
         maxScale: 1.5 + Math.random() * 1.4,
         laneX: (Math.random() - 0.5) * 19.0,
       });
+      this._dummyPos.set(0, 0.045, z);
+      this._dummyQuat.identity();
+      this._dummyScale.setScalar(0.001);
+      this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+      this.rainRippleMesh.setMatrixAt(i, this._dummyMat);
+      this._dummyColor.setRGB(0, 0, 0);
+      this.rainRippleMesh.setColorAt(i, this._dummyColor);
+    }
+    this.rainRippleMesh.instanceMatrix.needsUpdate = true;
+    if (this.rainRippleMesh.instanceColor) {
+      this.rainRippleMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1250,8 +1325,10 @@ export class RiverWorld {
     });
     this.registerCurvedRibbon(riverGeo, this.riverMat, true, false);
 
-    // Shared animated flowing foam streaks on the river surface
+    // Shared animated flowing foam streaks on the river surface (single InstancedMesh)
+    const streakCount = 34;
     const streakGeo = new THREE.PlaneGeometry(0.24, 5.2);
+    streakGeo.rotateX(-Math.PI / 2);
     const streakMat = new THREE.MeshBasicMaterial({
       color: 0xe6fbff,
       transparent: true,
@@ -1259,18 +1336,28 @@ export class RiverWorld {
       depthWrite: false,
     });
     this.foamStreakMat = streakMat;
-    for (let i = 0; i < 34; i++) {
-      const m = new THREE.Mesh(streakGeo, streakMat);
-      m.rotation.order = 'YXZ';
-      m.rotation.x = -Math.PI / 2;
+    this.foamStreakMesh = new THREE.InstancedMesh(streakGeo, streakMat, streakCount);
+    this.foamStreakMesh.frustumCulled = false;
+    this.scene.add(this.foamStreakMesh);
+    for (let i = 0; i < streakCount; i++) {
       const laneX = (Math.random() - 0.5) * 19.5;
       const z = -135 + Math.random() * 155;
-      m.position.set(this.getRiverCenterX(z) + laneX, 0.03, z);
-      m.rotation.y = this.getRiverYaw(z);
-      m.scale.set(0.6 + Math.random() * 0.9, 0.7 + Math.random() * 1.1, 1);
-      this.scene.add(m);
-      this.foamStreaks.push({ mesh: m, laneX, speedMult: 1.05 + Math.random() * 0.25 });
+      const scaleX = 0.6 + Math.random() * 0.9;
+      const scaleY = 0.7 + Math.random() * 1.1;
+      this.foamStreaks.push({
+        z,
+        laneX,
+        scaleX,
+        scaleY,
+        speedMult: 1.05 + Math.random() * 0.25,
+      });
+      this._dummyPos.set(this.getRiverCenterX(z) + laneX, 0.03, z);
+      this._dummyQuat.setFromAxisAngle(this._yAxis, this.getRiverYaw(z));
+      this._dummyScale.set(scaleX, 1, scaleY);
+      this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+      this.foamStreakMesh.setMatrixAt(i, this._dummyMat);
     }
+    this.foamStreakMesh.instanceMatrix.needsUpdate = true;
 
     const shoreFoamMat = new THREE.MeshBasicMaterial({
       color: 0xe8fdff,
@@ -1397,65 +1484,66 @@ export class RiverWorld {
     });
 
     // Left bank (-1): Deep concrete retaining wall supporting the red-brick arch viaduct
-    const leftFoamGeo = new THREE.PlaneGeometry(0.45, riverLength, 1, zSegs);
+    const urbanZSegs = 48;
+    const leftFoamGeo = new THREE.PlaneGeometry(0.45, riverLength, 1, urbanZSegs);
     leftFoamGeo.rotateX(-Math.PI / 2);
     leftFoamGeo.translate(-10.45, 0.04, centerZ);
     this.registerCurvedRibbon(leftFoamGeo, urbanFoamMat, false, false, this.urbanBankGroup, 'urban');
 
-    const leftDampGeo = new THREE.PlaneGeometry(1.15, riverLength, 1, zSegs);
+    const leftDampGeo = new THREE.PlaneGeometry(1.15, riverLength, 1, urbanZSegs);
     leftDampGeo.rotateX(-Math.PI / 2);
     leftDampGeo.rotateZ(-1.12);
     leftDampGeo.translate(-10.72, 0.14, centerZ);
-    this.registerCurvedRibbon(leftDampGeo, urbanDampBaseMat, true, true, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(leftDampGeo, urbanDampBaseMat, false, false, this.urbanBankGroup, 'urban');
 
-    const leftWallGeo = new THREE.PlaneGeometry(2.25, riverLength, 1, zSegs);
+    const leftWallGeo = new THREE.PlaneGeometry(2.25, riverLength, 1, urbanZSegs);
     leftWallGeo.rotateX(-Math.PI / 2);
     leftWallGeo.rotateZ(-1.26);
     leftWallGeo.translate(-11.24, 1.50, centerZ);
-    this.registerCurvedRibbon(leftWallGeo, urbanWallMat, true, true, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(leftWallGeo, urbanWallMat, false, false, this.urbanBankGroup, 'urban');
 
-    const leftLedgeGeo = new THREE.PlaneGeometry(4.2, riverLength, 1, zSegs);
+    const leftLedgeGeo = new THREE.PlaneGeometry(4.2, riverLength, 1, urbanZSegs);
     leftLedgeGeo.rotateX(-Math.PI / 2);
     leftLedgeGeo.translate(-13.55, 2.50, centerZ);
-    this.registerCurvedRibbon(leftLedgeGeo, urbanLedgeMat, true, false, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(leftLedgeGeo, urbanLedgeMat, false, false, this.urbanBankGroup, 'urban');
 
-    const leftCityGroundGeo = new THREE.PlaneGeometry(60, riverLength, 1, zSegs);
+    const leftCityGroundGeo = new THREE.PlaneGeometry(60, riverLength, 1, urbanZSegs);
     leftCityGroundGeo.rotateX(-Math.PI / 2);
     leftCityGroundGeo.translate(-45.5, 2.48, centerZ);
-    this.registerCurvedRibbon(leftCityGroundGeo, urbanGroundMat, true, false, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(leftCityGroundGeo, urbanGroundMat, false, false, this.urbanBankGroup, 'urban');
 
     // Right bank (+1): Lower dock-compatible concrete wall + walkway ledge + upper deep retaining wall
-    const rightFoamGeo = new THREE.PlaneGeometry(0.45, riverLength, 1, zSegs);
+    const rightFoamGeo = new THREE.PlaneGeometry(0.45, riverLength, 1, urbanZSegs);
     rightFoamGeo.rotateX(-Math.PI / 2);
     rightFoamGeo.translate(10.45, 0.04, centerZ);
     this.registerCurvedRibbon(rightFoamGeo, urbanFoamMat, false, false, this.urbanBankGroup, 'urban');
 
-    const rightLowWallGeo = new THREE.PlaneGeometry(2.15, riverLength, 1, zSegs);
+    const rightLowWallGeo = new THREE.PlaneGeometry(2.15, riverLength, 1, urbanZSegs);
     rightLowWallGeo.rotateX(-Math.PI / 2);
     rightLowWallGeo.rotateZ(1.08);
     rightLowWallGeo.translate(11.02, 0.56, centerZ);
-    this.registerCurvedRibbon(rightLowWallGeo, urbanWallMat, true, true, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(rightLowWallGeo, urbanWallMat, true, false, this.urbanBankGroup, 'urban');
 
-    const rightLedgeGeo = new THREE.PlaneGeometry(2.55, riverLength, 1, zSegs);
+    const rightLedgeGeo = new THREE.PlaneGeometry(2.55, riverLength, 1, urbanZSegs);
     rightLedgeGeo.rotateX(-Math.PI / 2);
     rightLedgeGeo.translate(12.72, 1.44, centerZ);
     this.registerCurvedRibbon(rightLedgeGeo, urbanLedgeMat, true, false, this.urbanBankGroup, 'urban');
 
-    const rightUpperWallGeo = new THREE.PlaneGeometry(1.85, riverLength, 1, zSegs);
+    const rightUpperWallGeo = new THREE.PlaneGeometry(1.85, riverLength, 1, urbanZSegs);
     rightUpperWallGeo.rotateX(-Math.PI / 2);
     rightUpperWallGeo.rotateZ(1.28);
     rightUpperWallGeo.translate(14.12, 2.30, centerZ);
-    this.registerCurvedRibbon(rightUpperWallGeo, urbanWallMat, true, true, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(rightUpperWallGeo, urbanWallMat, false, false, this.urbanBankGroup, 'urban');
 
-    const rightCopingGeo = new THREE.PlaneGeometry(0.85, riverLength, 1, zSegs);
+    const rightCopingGeo = new THREE.PlaneGeometry(0.85, riverLength, 1, urbanZSegs);
     rightCopingGeo.rotateX(-Math.PI / 2);
     rightCopingGeo.translate(14.78, 3.16, centerZ);
-    this.registerCurvedRibbon(rightCopingGeo, urbanCopingMat, true, false, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(rightCopingGeo, urbanCopingMat, false, false, this.urbanBankGroup, 'urban');
 
-    const rightCityGroundGeo = new THREE.PlaneGeometry(60, riverLength, 1, zSegs);
+    const rightCityGroundGeo = new THREE.PlaneGeometry(60, riverLength, 1, urbanZSegs);
     rightCityGroundGeo.rotateX(-Math.PI / 2);
     rightCityGroundGeo.translate(45.1, 3.12, centerZ);
-    this.registerCurvedRibbon(rightCityGroundGeo, urbanGroundMat, true, false, this.urbanBankGroup, 'urban');
+    this.registerCurvedRibbon(rightCityGroundGeo, urbanGroundMat, false, false, this.urbanBankGroup, 'urban');
 
     this.updateCurvedGeometry();
   }
@@ -1666,6 +1754,91 @@ export class RiverWorld {
     }
   }
 
+  private extractMergedParts(
+    root: THREE.Object3D,
+  ): Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> {
+    root.updateMatrixWorld(true);
+    const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+
+    root.traverse((child) => {
+      if (!(child as THREE.Mesh).isMesh) return;
+      const mesh = child as THREE.Mesh;
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      if (!mat || !mesh.geometry) return;
+
+      const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      geo.applyMatrix4(mesh.matrixWorld);
+      let list = byMaterial.get(mat);
+      if (!list) {
+        list = [];
+        byMaterial.set(mat, list);
+      }
+      list.push(geo);
+    });
+
+    const parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
+    for (const [material, geos] of byMaterial.entries()) {
+      if (geos.length === 0) continue;
+      if (geos.length === 1) {
+        parts.push({ geometry: geos[0], material });
+        continue;
+      }
+      // Ensure all geometries in the bucket share the exact same attribute keys
+      const commonKeys = Object.keys(geos[0].attributes).filter((key) =>
+        geos.every((g) => Boolean(g.attributes[key])),
+      );
+      for (const g of geos) {
+        for (const key of Object.keys(g.attributes)) {
+          if (!commonKeys.includes(key)) {
+            g.deleteAttribute(key);
+          }
+        }
+      }
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (merged) {
+        parts.push({ geometry: merged, material });
+      }
+    }
+    return parts;
+  }
+
+  private createInstancedBatch(
+    template: THREE.Object3D,
+    items: InstancedPropItem[],
+    parent: THREE.Object3D,
+    options?: {
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      haloOffsetY?: number;
+    },
+  ): InstancedPropBatch {
+    const parts = this.extractMergedParts(template);
+    const meshes: THREE.InstancedMesh[] = [];
+    const castShadow = options?.castShadow ?? false;
+    const receiveShadow = options?.receiveShadow ?? false;
+
+    for (const part of parts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = castShadow;
+      inst.receiveShadow = receiveShadow;
+      inst.frustumCulled = false;
+      parent.add(inst);
+      meshes.push(inst);
+    }
+
+    let haloMesh: THREE.InstancedMesh | undefined;
+    if (options?.haloOffsetY !== undefined) {
+      const haloGeo = new THREE.SphereGeometry(0.75, 10, 8);
+      haloMesh = new THREE.InstancedMesh(haloGeo, this.streetlampHaloMat, items.length);
+      haloMesh.visible = false;
+      haloMesh.frustumCulled = false;
+      parent.add(haloMesh);
+    }
+
+    return { meshes, items, haloMesh, haloOffsetY: options?.haloOffsetY };
+  }
+
   private createUrbanRailingSegment(lengthZ = 8.4): THREE.Group {
     const group = new THREE.Group();
     const postMat = new THREE.MeshStandardMaterial({ color: 0x2a3137, roughness: 0.48, metalness: 0.55 });
@@ -1673,19 +1846,16 @@ export class RiverWorld {
 
     const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, lengthZ), railMat);
     topRail.position.set(0, 0.96, 0);
-    topRail.castShadow = true;
     group.add(topRail);
 
     const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, lengthZ), railMat);
     midRail.position.set(0, 0.52, 0);
-    midRail.castShadow = true;
     group.add(midRail);
 
     const half = lengthZ * 0.42;
     for (const pz of [-half, -half * 0.33, half * 0.33, half]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.0, 0.09), postMat);
       post.position.set(0, 0.5, pz);
-      post.castShadow = true;
       group.add(post);
     }
 
@@ -1694,89 +1864,113 @@ export class RiverWorld {
 
   private populateUrbanScenery(): void {
     const span = 165;
+    this.urbanInstancedBatches = [];
 
     // 1. Left bank (-1): Continuous 20-bay Red-Brick Elevated Arch Viaduct right atop the deep concrete wall
     const viaductBays = 20;
+    const viaductItems: InstancedPropItem[] = [];
     for (let i = 0; i < viaductBays; i++) {
       const z = -140 + (i / viaductBays) * span;
-      const bay = this.models.brickViaductBay.clone(true);
-      const laneX = -15.05; // front brick face at -12.45, metal railing at -11.53 right on embankment edge
-      bay.position.set(this.getRiverCenterX(z) + laneX, 2.48, z);
-      this.urbanSceneryGroup.add(bay);
-      this.urbanProps.push({
-        obj: bay,
+      viaductItems.push({
+        y: 2.48,
+        z,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
         side: -1,
-        laneX,
+        laneX: -15.05,
         alignToRiver: true,
         baseYaw: Math.PI,
         hideNearDock: false,
       });
     }
+    this.urbanInstancedBatches.push(
+      this.createInstancedBatch(this.models.brickViaductBay, viaductItems, this.urbanSceneryGroup),
+    );
 
-    // 2. Right bank (+1): Dark steel urban railings along upper & lower concrete embankment ledges
+    // 2. Right bank (+1): Dark steel urban railings, streetlamps, and overhanging trees
     const railRows = 20;
+    const railItems: InstancedPropItem[] = [];
+    const lampItems: InstancedPropItem[] = [];
+    const treeItems: InstancedPropItem[] = [];
+
     for (let i = 0; i < railRows; i++) {
       const z = -140 + (i / railRows) * span;
 
-      const upperRail = this.createUrbanRailingSegment(8.45);
-      const upperRailX = 14.35;
-      upperRail.position.set(this.getRiverCenterX(z) + upperRailX, 3.16, z);
-      this.urbanSceneryGroup.add(upperRail);
-      this.urbanProps.push({
-        obj: upperRail,
+      railItems.push({
+        y: 3.16,
+        z,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
         side: 1,
-        laneX: upperRailX,
+        laneX: 14.35,
         alignToRiver: true,
         baseYaw: 0,
         hideNearDock: false,
       });
 
-      const lowerRail = this.createUrbanRailingSegment(8.45);
-      const lowerRailX = 11.62;
-      lowerRail.position.set(this.getRiverCenterX(z) + lowerRailX, 1.44, z);
-      this.urbanSceneryGroup.add(lowerRail);
-      this.urbanProps.push({
-        obj: lowerRail,
+      railItems.push({
+        y: 1.44,
+        z,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
         side: 1,
-        laneX: lowerRailX,
+        laneX: 11.62,
         alignToRiver: true,
         baseYaw: 0,
         hideNearDock: true,
       });
 
-      // Occasional urban streetlamps & lush overhanging broadleaf trees on the right concrete embankment
       if (i % 3 === 1) {
-        const lamp = this.models.streetlamp.clone(true);
-        this.attachStreetlampHalo(lamp);
-        const lampX = 15.25;
-        lamp.position.set(this.getRiverCenterX(z) + lampX, 3.12, z);
-        this.urbanSceneryGroup.add(lamp);
-        this.urbanProps.push({
-          obj: lamp,
+        lampItems.push({
+          y: 3.12,
+          z,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
           side: 1,
-          laneX: lampX,
+          laneX: 15.25,
           alignToRiver: true,
           baseYaw: 0,
           hideNearDock: false,
         });
       }
       if (i % 3 === 0) {
-        const tree = this.models.urbanTree.clone(true);
-        const treeX = 15.65;
-        const tz = z + 1.8;
-        tree.position.set(this.getRiverCenterX(tz) + treeX, 3.10, tz);
-        tree.scale.setScalar(1.32 + (i % 3) * 0.14);
-        this.urbanSceneryGroup.add(tree);
-        this.urbanProps.push({
-          obj: tree,
+        const sc = 1.32 + (i % 3) * 0.14;
+        treeItems.push({
+          y: 3.10,
+          z: z + 1.8,
+          scaleX: sc,
+          scaleY: sc,
+          scaleZ: sc,
           side: 1,
-          laneX: treeX,
+          laneX: 15.65,
           alignToRiver: false,
           baseYaw: (i * 1.9) % (Math.PI * 2),
           hideNearDock: false,
         });
       }
     }
+
+    const railTemplate = this.createUrbanRailingSegment(8.45);
+    this.urbanInstancedBatches.push(
+      this.createInstancedBatch(railTemplate, railItems, this.urbanSceneryGroup),
+    );
+
+    const lampBatch = this.createInstancedBatch(
+      this.models.streetlamp,
+      lampItems,
+      this.urbanSceneryGroup,
+      { haloOffsetY: 4.35 },
+    );
+    this.urbanStreetlampHaloMesh = lampBatch.haloMesh ?? null;
+    this.urbanInstancedBatches.push(lampBatch);
+
+    this.urbanInstancedBatches.push(
+      this.createInstancedBatch(this.models.urbanTree, treeItems, this.urbanSceneryGroup),
+    );
 
     // 3. Towering Modern Skyscrapers & Mid-Rise Urban Office Buildings on both sides of the river
     const leftFrontTemplates = [
@@ -1791,21 +1985,35 @@ export class RiverWorld {
       this.models.urbanMidrise,
       this.models.skyscraperGlass,
     ];
+
+    const glassItems: InstancedPropItem[] = [];
+    const officeItems: InstancedPropItem[] = [];
+    const midriseItems: InstancedPropItem[] = [];
+    const pushTower = (tpl: THREE.Group, item: InstancedPropItem) => {
+      if (tpl === this.models.skyscraperGlass) {
+        glassItems.push(item);
+      } else if (tpl === this.models.skyscraperOffice) {
+        officeItems.push(item);
+      } else {
+        midriseItems.push(item);
+      }
+    };
+
     const towerRows = 10;
     for (let i = 0; i < towerRows; i++) {
       const z = -140 + (i / towerRows) * span;
 
       // Left bank front skyline rising directly behind the red-brick viaduct
       const lTpl = leftFrontTemplates[i % leftFrontTemplates.length];
-      const lBldg = lTpl.clone(true);
       const lIsMid = lTpl === this.models.urbanMidrise;
       const lLaneX = -(lIsMid ? 24.0 : 25.8 + (i % 2) * 1.6);
-      lBldg.position.set(this.getRiverCenterX(z) + lLaneX, 2.48, z);
       const lHeightScale = 0.92 + ((i * 7) % 4) * 0.10;
-      lBldg.scale.set(1.0, lHeightScale, 1.0);
-      this.urbanSceneryGroup.add(lBldg);
-      this.urbanProps.push({
-        obj: lBldg,
+      pushTower(lTpl, {
+        y: 2.48,
+        z,
+        scaleX: 1.0,
+        scaleY: lHeightScale,
+        scaleZ: 1.0,
         side: -1,
         laneX: lLaneX,
         alignToRiver: true,
@@ -1815,16 +2023,14 @@ export class RiverWorld {
 
       // Left bank deep second-row high-rises for dense metropolitan skyline depth
       const lBackTpl = i % 2 === 0 ? this.models.skyscraperOffice : this.models.skyscraperGlass;
-      const lBack = lBackTpl.clone(true);
-      const lBackX = -(41.5 + (i % 3) * 2.5);
-      const lbz = z + 7.5;
-      lBack.position.set(this.getRiverCenterX(lbz) + lBackX, 2.48, lbz);
-      lBack.scale.set(1.08, 1.08 + (i % 3) * 0.12, 1.08);
-      this.urbanSceneryGroup.add(lBack);
-      this.urbanProps.push({
-        obj: lBack,
+      pushTower(lBackTpl, {
+        y: 2.48,
+        z: z + 7.5,
+        scaleX: 1.08,
+        scaleY: 1.08 + (i % 3) * 0.12,
+        scaleZ: 1.08,
         side: -1,
-        laneX: lBackX,
+        laneX: -(41.5 + (i % 3) * 2.5),
         alignToRiver: true,
         baseYaw: Math.PI,
         hideNearDock: false,
@@ -1832,15 +2038,14 @@ export class RiverWorld {
 
       // Right bank front urban office towers & mid-rise buildings
       const rTpl = rightFrontTemplates[(i + 1) % rightFrontTemplates.length];
-      const rBldg = rTpl.clone(true);
       const rIsMid = rTpl === this.models.urbanMidrise;
       const rLaneX = rIsMid ? 22.8 : 24.8 + (i % 2) * 1.5;
-      const rbz = z + 4.5;
-      rBldg.position.set(this.getRiverCenterX(rbz) + rLaneX, 3.12, rbz);
-      rBldg.scale.set(1.0, 0.90 + ((i * 5) % 4) * 0.09, 1.0);
-      this.urbanSceneryGroup.add(rBldg);
-      this.urbanProps.push({
-        obj: rBldg,
+      pushTower(rTpl, {
+        y: 3.12,
+        z: z + 4.5,
+        scaleX: 1.0,
+        scaleY: 0.90 + ((i * 5) % 4) * 0.09,
+        scaleZ: 1.0,
         side: 1,
         laneX: rLaneX,
         alignToRiver: true,
@@ -1850,20 +2055,34 @@ export class RiverWorld {
 
       // Right bank second-row skyscrapers
       const rBackTpl = i % 2 === 0 ? this.models.skyscraperGlass : this.models.skyscraperOffice;
-      const rBack = rBackTpl.clone(true);
-      const rBackX = 39.5 + (i % 3) * 2.2;
-      const rbz2 = z + 11.0;
-      rBack.position.set(this.getRiverCenterX(rbz2) + rBackX, 3.12, rbz2);
-      rBack.scale.set(1.05, 1.05 + (i % 3) * 0.10, 1.05);
-      this.urbanSceneryGroup.add(rBack);
-      this.urbanProps.push({
-        obj: rBack,
+      pushTower(rBackTpl, {
+        y: 3.12,
+        z: z + 11.0,
+        scaleX: 1.05,
+        scaleY: 1.05 + (i % 3) * 0.10,
+        scaleZ: 1.05,
         side: 1,
-        laneX: rBackX,
+        laneX: 39.5 + (i % 3) * 2.2,
         alignToRiver: true,
         baseYaw: 0,
         hideNearDock: false,
       });
+    }
+
+    if (glassItems.length > 0) {
+      this.urbanInstancedBatches.push(
+        this.createInstancedBatch(this.models.skyscraperGlass, glassItems, this.urbanSceneryGroup),
+      );
+    }
+    if (officeItems.length > 0) {
+      this.urbanInstancedBatches.push(
+        this.createInstancedBatch(this.models.skyscraperOffice, officeItems, this.urbanSceneryGroup),
+      );
+    }
+    if (midriseItems.length > 0) {
+      this.urbanInstancedBatches.push(
+        this.createInstancedBatch(this.models.urbanMidrise, midriseItems, this.urbanSceneryGroup),
+      );
     }
   }
 
@@ -1878,6 +2097,59 @@ export class RiverWorld {
     const startDockZ = this.startDockObj?.position.z ?? 9999;
     const goalDockVisible = Boolean(this.goalDockObj?.visible);
     const goalDockZ = this.goalDockObj?.position.z ?? 9999;
+
+    if (this.currentStage === 'urban') {
+      for (const batch of this.urbanInstancedBatches) {
+        const { meshes, items, haloMesh, haloOffsetY } = batch;
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          let hidden = false;
+          if (item.hideNearDock && item.side === 1 && item.laneX < 19.0) {
+            const blocksStart = startDockVisible && Math.abs(item.z - startDockZ) < 11.5;
+            const blocksGoal = goalDockVisible && Math.abs(item.z - goalDockZ) < 12.5;
+            hidden = blocksStart || blocksGoal;
+          }
+
+          if (hidden) {
+            this._dummyPos.set(0, -100, item.z);
+            this._dummyQuat.identity();
+            this._dummyScale.set(0, 0, 0);
+            this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+            for (let m = 0; m < meshes.length; m++) {
+              meshes[m].setMatrixAt(i, this._dummyMat);
+            }
+            if (haloMesh) {
+              haloMesh.setMatrixAt(i, this._dummyMat);
+            }
+            continue;
+          }
+
+          const wx = this.getRiverCenterX(item.z) + item.laneX;
+          const yaw = item.alignToRiver ? this.getRiverYaw(item.z) + item.baseYaw : item.baseYaw;
+          this._dummyPos.set(wx, item.y, item.z);
+          this._dummyQuat.setFromAxisAngle(this._yAxis, yaw);
+          this._dummyScale.set(item.scaleX, item.scaleY, item.scaleZ);
+          this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+          for (let m = 0; m < meshes.length; m++) {
+            meshes[m].setMatrixAt(i, this._dummyMat);
+          }
+          if (haloMesh) {
+            this._dummyPos.set(wx, item.y + (haloOffsetY ?? 4.35), item.z);
+            this._dummyQuat.identity();
+            this._dummyScale.set(1, 1, 1);
+            this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+            haloMesh.setMatrixAt(i, this._dummyMat);
+          }
+        }
+        for (let m = 0; m < meshes.length; m++) {
+          meshes[m].instanceMatrix.needsUpdate = true;
+        }
+        if (haloMesh) {
+          haloMesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+      return;
+    }
 
     const activeProps = this.getActiveSceneryProps();
     for (const sp of activeProps) {
@@ -2217,13 +2489,20 @@ export class RiverWorld {
     }
   }
 
+  private getParticleMaterial(color: number): THREE.MeshBasicMaterial {
+    let mat = this.particleMatCache.get(color);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color });
+      this.particleMatCache.set(color, mat);
+    }
+    return mat;
+  }
+
   public spawnPickupBurst(pos: THREE.Vector3, kind: TrashKind): void {
     const color = kind === 'tire' ? 0xffe047 : kind === 'can' ? 0xff7e67 : 0x74f2ff;
     const count = kind === 'tire' ? 16 : 11;
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: i % 3 === 0 ? 0xffffff : color,
-      });
+      const mat = this.getParticleMaterial(i % 3 === 0 ? 0xffffff : color);
       const mesh = new THREE.Mesh(this.particleGeo, mat);
       mesh.position.set(pos.x, pos.y + 0.45, pos.z);
       const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
@@ -2244,9 +2523,7 @@ export class RiverWorld {
 
   public spawnSplashBurst(pos: THREE.Vector3): void {
     for (let i = 0; i < 16; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xffffff : 0x99f3ff,
-      });
+      const mat = this.getParticleMaterial(i % 2 === 0 ? 0xffffff : 0x99f3ff);
       const mesh = new THREE.Mesh(this.particleGeo, mat);
       mesh.position.set(pos.x, 0.35, pos.z);
       const angle = Math.random() * Math.PI * 2;
@@ -2268,7 +2545,7 @@ export class RiverWorld {
   public spawnGoalConfetti(boatX: number): void {
     const palette = [0xff4d4f, 0xffd13b, 0x1cc5dc, 0x2cc76f, 0xff8c24];
     for (let i = 0; i < 36; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: palette[i % palette.length] });
+      const mat = this.getParticleMaterial(palette[i % palette.length]);
       const mesh = new THREE.Mesh(this.particleGeo, mat);
       mesh.position.set(boatX + (Math.random() - 0.5) * 7, 2.2 + Math.random() * 2.5, -1.5);
       this.scene.add(mesh);
@@ -2322,17 +2599,21 @@ export class RiverWorld {
     this.walkwayTex.offset.y += distDelta * 0.19;
     this.urbanConcreteTex.offset.y += distDelta * 0.18;
 
-    // Scroll water foam streaks along the curved river
-    for (const st of this.foamStreaks) {
-      st.mesh.position.z += flowDelta * st.speedMult;
-      if (st.mesh.position.z > 22) {
-        st.mesh.position.z = -140 - Math.random() * 15;
+    // Scroll water foam streaks along the curved river (single InstancedMesh)
+    for (let i = 0; i < this.foamStreaks.length; i++) {
+      const st = this.foamStreaks[i];
+      st.z += flowDelta * st.speedMult;
+      if (st.z > 22) {
+        st.z = -140 - Math.random() * 15;
         st.laneX = (Math.random() - 0.5) * 19.5;
       }
-      const z = st.mesh.position.z;
-      st.mesh.position.x = this.getRiverCenterX(z) + st.laneX;
-      st.mesh.rotation.y = this.getRiverYaw(z);
+      this._dummyPos.set(this.getRiverCenterX(st.z) + st.laneX, 0.03, st.z);
+      this._dummyQuat.setFromAxisAngle(this._yAxis, this.getRiverYaw(st.z));
+      this._dummyScale.set(st.scaleX, 1, st.scaleY);
+      this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+      this.foamStreakMesh.setMatrixAt(i, this._dummyMat);
     }
+    this.foamStreakMesh.instanceMatrix.needsUpdate = true;
 
     // Update 3D falling rain streaks & river surface rain ripples when raining
     if (this.currentWeather === 'rain') {
@@ -2360,31 +2641,52 @@ export class RiverWorld {
       }
       posAttr.needsUpdate = true;
 
-      for (const rp of this.rainRipples) {
+      for (let i = 0; i < this.rainRipples.length; i++) {
+        const rp = this.rainRipples[i];
         rp.age += dt;
-        rp.mesh.position.z += flowDelta * 0.85;
-        if (rp.age >= rp.maxAge || rp.mesh.position.z > 14) {
+        rp.z += flowDelta * 0.85;
+        if (rp.age >= rp.maxAge || rp.z > 14) {
           rp.age = 0;
           rp.maxAge = 0.34 + Math.random() * 0.24;
           rp.maxScale = 1.4 + Math.random() * 1.5;
           rp.laneX = (Math.random() - 0.5) * 18.8;
-          rp.mesh.position.z = -52 + Math.random() * 62;
+          rp.z = -52 + Math.random() * 62;
         }
-        const z = rp.mesh.position.z;
-        rp.mesh.position.x = this.getRiverCenterX(z) + rp.laneX;
         const u = rp.age / rp.maxAge;
         const sc = 0.35 + u * rp.maxScale;
-        rp.mesh.scale.setScalar(sc);
-        rp.mat.opacity = (1 - u) * 0.48;
+        this._dummyPos.set(this.getRiverCenterX(rp.z) + rp.laneX, 0.045, rp.z);
+        this._dummyQuat.identity();
+        this._dummyScale.setScalar(sc);
+        this._dummyMat.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+        this.rainRippleMesh.setMatrixAt(i, this._dummyMat);
+
+        const fade = Math.max(0, 1 - u);
+        this._dummyColor.setRGB(0.85 * fade, 0.96 * fade, 1.0 * fade);
+        this.rainRippleMesh.setColorAt(i, this._dummyColor);
+      }
+      this.rainRippleMesh.instanceMatrix.needsUpdate = true;
+      if (this.rainRippleMesh.instanceColor) {
+        this.rainRippleMesh.instanceColor.needsUpdate = true;
       }
     }
 
     // Scroll active stage's riverside scenery props along the curved riverbanks
-    const activeProps = this.getActiveSceneryProps();
-    for (const sp of activeProps) {
-      sp.obj.position.z += distDelta;
-      if (sp.obj.position.z > 26) {
-        sp.obj.position.z -= 165;
+    if (this.currentStage === 'urban') {
+      for (const batch of this.urbanInstancedBatches) {
+        for (const item of batch.items) {
+          item.z += distDelta;
+          if (item.z > 26) {
+            item.z -= 165;
+          }
+        }
+      }
+    } else {
+      const activeProps = this.getActiveSceneryProps();
+      for (const sp of activeProps) {
+        sp.obj.position.z += distDelta;
+        if (sp.obj.position.z > 26) {
+          sp.obj.position.z -= 165;
+        }
       }
     }
     this.syncSceneryTransforms();
@@ -2396,12 +2698,7 @@ export class RiverWorld {
       const cosY = Math.cos(boatYaw);
       const sinY = Math.sin(boatYaw);
       for (const side of [-1, 1]) {
-        const mat = new THREE.MeshBasicMaterial({
-          color: 0xe8fcff,
-          transparent: true,
-          opacity: 0.72,
-        });
-        const mesh = new THREE.Mesh(this.particleGeo, mat);
+        const mesh = new THREE.Mesh(this.particleGeo, this.wakeMat);
         const lx = side * 0.75;
         const lz = 1.85;
         mesh.position.set(
@@ -2429,7 +2726,6 @@ export class RiverWorld {
       p.life += dt;
       if (p.life >= p.maxLife) {
         this.scene.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
         this.particles.splice(i, 1);
         continue;
       }

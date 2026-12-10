@@ -200,15 +200,66 @@
       transition: width 0.08s linear;
     }
 
-    #time-card.low-time {
+    .durability-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 136px;
+      transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .durability-value {
+      font-size: clamp(19px, 2.5vw, 25px);
+    }
+
+    .durability-track {
+      height: 8px;
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    #durability-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2cc76f, #5dff9e);
+      transition: width 0.2s ease-out, background 0.25s ease;
+    }
+
+    #durability-card.mid-durability #durability-fill {
+      background: linear-gradient(90deg, #ff9b19, #ffe047);
+    }
+
+    #durability-card.low-durability {
       border-color: #ff6b6b;
       background: rgba(130, 22, 28, 0.86);
       animation: pulseWarn 0.7s ease-in-out infinite alternate;
     }
 
+    #durability-card.low-durability #durability-fill {
+      background: linear-gradient(90deg, #ff3b30, #ff6b6b);
+    }
+
+    #durability-card.damage-flash {
+      border-color: #ff4d4f;
+      background: rgba(185, 28, 36, 0.92);
+      box-shadow: 0 0 18px rgba(255, 77, 79, 0.65);
+      animation: damageShake 0.36s ease-out;
+    }
+
     @keyframes pulseWarn {
       from { transform: scale(1); }
       to { transform: scale(1.04); }
+    }
+
+    @keyframes damageShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-5px); }
+      40% { transform: translateX(5px); }
+      60% { transform: translateX(-3px); }
+      80% { transform: translateX(3px); }
     }
 
     .icon-btn {
@@ -262,6 +313,71 @@
     .score-popup.tire { color: #ffe047; font-size: clamp(28px, 3.6vw, 40px); }
     .score-popup.hit { color: #ff4d4f; font-size: clamp(24px, 3.2vw, 34px); }
     .score-popup.dock { color: #ffe047; font-size: clamp(26px, 3.5vw, 38px); }
+    .score-popup.quota { color: #5dff9e; font-size: clamp(24px, 3.4vw, 36px); }
+
+    .quota-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 136px;
+      transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .quota-card.quota-met {
+      border-color: #5dff9e;
+      background: rgba(12, 86, 62, 0.88);
+      box-shadow: 0 6px 18px rgba(12, 86, 62, 0.42), 0 0 14px rgba(93, 255, 158, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+
+    .quota-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .quota-status-pill {
+      display: none;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #5dff9e;
+      color: #06381e;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .quota-card.quota-met .quota-status-pill {
+      display: inline-block;
+    }
+
+    .quota-value {
+      font-size: clamp(19px, 2.5vw, 25px);
+    }
+
+    .quota-track {
+      height: 7px;
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    #quota-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #ffd13b, #ff9b19);
+      transition: width 0.15s ease-out, background 0.25s ease;
+    }
+
+    .quota-card.quota-met #quota-fill {
+      background: linear-gradient(90deg, #2cc76f, #5dff9e);
+    }
+
+    .stat-num.quota-ok { color: #5dff9e; }
+    .stat-num.quota-ng { color: #ff6b6b; }
 
     @keyframes popupRise {
       0% { opacity: 0; transform: translate(-50%, -20%) scale(0.55); }
@@ -609,6 +725,44 @@
       right: 16px;
     }
 
+    /* ---------------- Debug FPS Counter ---------------- */
+    #fps-counter {
+      position: absolute;
+      right: clamp(10px, 1.8vw, 16px);
+      bottom: clamp(10px, 1.8vw, 16px);
+      z-index: 30;
+      pointer-events: none;
+      background: rgba(6, 28, 42, 0.74);
+      border: 1.5px solid rgba(164, 240, 255, 0.36);
+      border-radius: 10px;
+      padding: 4px 10px;
+      font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: clamp(11px, 1.4vw, 13px);
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: 0.03em;
+      color: #8dffb8;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(4px);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+      white-space: nowrap;
+    }
+
+    #fps-counter.fps-warn {
+      color: #ffe047;
+      border-color: rgba(255, 224, 71, 0.45);
+    }
+
+    #fps-counter.fps-low {
+      color: #ff6b6b;
+      border-color: rgba(255, 107, 107, 0.52);
+    }
+
+    #fps-counter.hidden {
+      display: none;
+    }
+
     @media (max-width: 640px) {
       #hud {
         grid-template-columns: 1fr 1.2fr auto;
@@ -622,6 +776,10 @@
       .hud-left {
         min-width: 0;
       }
+      .quota-card,
+      .durability-card {
+        min-width: 0;
+      }
       .legend-grid {
         grid-template-columns: 1fr 1fr;
         gap: 6px;
@@ -633,6 +791,20 @@
     }
 
     @media (max-height: 500px) {
+      #hud {
+        padding: 6px 10px;
+      }
+      .hud-card {
+        padding: 5px 10px;
+        border-radius: 12px;
+      }
+      .hud-value {
+        font-size: 20px;
+      }
+      .quota-value,
+      .durability-value {
+        font-size: 17px;
+      }
       #title-screen {
         justify-content: center;
         padding: 8px 12px;
@@ -728,6 +900,16 @@
           <div class="hud-label">スコア</div>
           <div class="hud-value" id="hud-score">0</div>
         </div>
+        <div class="hud-card quota-card" id="quota-card">
+          <div class="quota-header">
+            <span class="hud-label">ごみノルマ</span>
+            <span class="quota-status-pill">達成！</span>
+          </div>
+          <div class="hud-value quota-value" id="hud-quota">0<span class="hud-unit"> / 20個</span></div>
+          <div class="quota-track">
+            <div id="quota-fill"></div>
+          </div>
+        </div>
         <div id="combo-badge">2連続！</div>
       </div>
 
@@ -748,9 +930,12 @@
       </div>
 
       <div class="hud-right">
-        <div class="hud-card" id="time-card">
-          <div class="hud-label">のこり時間</div>
-          <div class="hud-value" id="hud-time">75.0<span class="hud-unit">秒</span></div>
+        <div class="hud-card durability-card" id="durability-card">
+          <div class="hud-label">耐久値</div>
+          <div class="hud-value durability-value" id="hud-durability">100<span class="hud-unit"> / 100</span></div>
+          <div class="durability-track">
+            <div id="durability-fill"></div>
+          </div>
         </div>
         <button id="mute-btn" class="icon-btn" type="button" aria-label="音量切り替え">🔊</button>
       </div>
@@ -767,7 +952,7 @@
       <div class="menu-frame">
         <div class="title-ribbon">エコ・リバーアドベンチャー</div>
         <h1 class="game-title">河川清掃クルーズ</h1>
-        <p class="game-subtitle" id="title-subtitle">川に浮かぶごみを集めながら、岩場や中洲をよけてゴールを目指そう！</p>
+        <p class="game-subtitle" id="title-subtitle">ノルマ分のごみを集めながら、岩場や中洲をよけてゴールを目指そう！</p>
 
         <div class="stage-selector" role="group" aria-label="ステージ選択">
           <button id="stage-btn-nature" class="stage-btn active" type="button" data-stage="nature">
@@ -785,7 +970,7 @@
           <div class="legend-item"><span>ペットボトル</span><span class="legend-pts pts-bottle">+10</span></div>
           <div class="legend-item"><span>空き缶</span><span class="legend-pts pts-can">+20</span></div>
           <div class="legend-item"><span>古タイヤ</span><span class="legend-pts pts-tire">+50</span></div>
-          <div class="legend-item"><span id="legend-obstacle-name">岩場・中洲</span><span class="legend-pts pts-pier">-3秒</span></div>
+          <div class="legend-item"><span id="legend-obstacle-name">岩場・中洲</span><span class="legend-pts pts-pier">耐久-25</span></div>
         </div>
 
         <div class="controls-hint">操縦：← → キー / A・D キー / 画面ドラッグ</div>
@@ -795,18 +980,19 @@
       </div>
     </div>
 
-    <!-- Result Screen (Stage Clear / Time Up) -->
+    <!-- Result Screen (Stage Clear / Boat Destroyed / Quota Missed) -->
     <div id="result-screen" class="overlay hidden">
       <div class="menu-frame">
-        <div class="title-ribbon" id="result-badge">クリーン達成！</div>
+        <div class="title-ribbon" id="result-badge">ノルマ達成！</div>
         <h2 class="game-title" id="result-title">ステージクリア！</h2>
         <p class="game-subtitle" id="result-subtitle">川がとてもきれいになりました！</p>
 
         <div class="result-stats">
+          <div class="stat-row"><span>ごみ回収ノルマ</span><span class="stat-num" id="stat-quota">0 / 20 個</span></div>
+          <div class="stat-row"><span>残り耐久値</span><span class="stat-num" id="stat-durability">100 / 100</span></div>
           <div class="stat-row"><span>ペットボトル (+10)</span><span class="stat-num" id="stat-bottles">0 個</span></div>
           <div class="stat-row"><span>空き缶 (+20)</span><span class="stat-num" id="stat-cans">0 個</span></div>
           <div class="stat-row"><span>古タイヤ (+50)</span><span class="stat-num" id="stat-tires">0 個</span></div>
-          <div class="stat-row" id="row-time-bonus"><span>タイムボーナス</span><span class="stat-num" id="stat-bonus">+0</span></div>
           <div class="stat-row total"><span>合計スコア</span><span class="stat-num" id="stat-total">0</span></div>
           <div class="stat-row"><span>ハイスコア</span><span class="stat-num" id="stat-best">0</span></div>
         </div>
@@ -818,6 +1004,9 @@
         </div>
       </div>
     </div>
+
+    <!-- Debug FPS Counter -->
+    <div id="fps-counter" aria-label="フレームレート">FPS: --</div>
   </div>
 
   <script type="module" src="dist/bundle.js"></script>

@@ -5,6 +5,7 @@ import {
   STAGES,
   WEATHERS,
   WEATHER_IDS,
+  type FailReason,
   type GameHandle,
   type GameState,
   type ObstacleKind,
@@ -44,6 +45,8 @@ const SLOWED_SPEED = 11.5;
 const DEPART_DURATION = 1.65; // seconds to pull smoothly away from start dock
 const DOCK_APPROACH_DIST = 28.0; // meters before goal dock to begin smooth auto-docking
 const DOCK_DURATION = 2.3; // seconds to glide in and moor at the goal dock
+const MAX_DURABILITY = 100;
+const OBSTACLE_DAMAGE = 25;
 
 const TRASH_POINTS: Record<TrashKind, number> = {
   bottle: 10,
@@ -67,6 +70,9 @@ export class RiverGame {
   private running = false;
   private timer = new THREE.Timer();
   private rafId = 0;
+  private fpsSampleStart = 0;
+  private fpsFrameCount = 0;
+  private fpsInitialized = false;
 
   private elapsed = 0;
   private slowTimer = 0;
@@ -97,16 +103,20 @@ export class RiverGame {
       weatherLabel: WEATHERS.sunny.label,
       dockPhase: 'moored_start',
       cleared: false,
+      failReason: 'none',
       score: 0,
       highScore: 0,
       highScores: { nature: 0, residential: 0, urban: 0 },
-      timeBonus: 0,
-      timeLeft: initialStage.timeLimit,
+      durability: MAX_DURABILITY,
+      maxDurability: MAX_DURABILITY,
       distanceRemaining: initialStage.courseDistance,
       totalDistance: initialStage.courseDistance,
       combo: 0,
-      lives: 3,
+      lives: Math.ceil(MAX_DURABILITY / OBSTACLE_DAMAGE),
       trashCollected: { bottle: 0, can: 0, tire: 0 },
+      trashCollectedTotal: 0,
+      trashQuota: initialStage.minQuota,
+      quotaMet: false,
       player: { x: DOCK_MOOR_X, z: 0, vx: 0, speed: 0, invuln: 0 },
     };
 
@@ -267,6 +277,14 @@ export class RiverGame {
         this.state.player.x = nearest.x;
         return true;
       },
+      moveToObstacle: () => {
+        const nearest = this.obstacleList
+          .filter((o) => !o.hit && o.z < 0)
+          .sort((a, b) => b.z - a.z)[0];
+        if (!nearest) return false;
+        this.state.player.x = nearest.x;
+        return true;
+      },
       moveToGoal: () => {
         if (this.state.screen === 'playing') {
           for (const obs of this.obstacleList) {
@@ -334,6 +352,11 @@ export class RiverGame {
     }
   }
 
+  private rollStageQuota(cfg: StageConfig): number {
+    const span = Math.max(1, cfg.maxQuota - cfg.minQuota + 1);
+    return cfg.minQuota + Math.floor(Math.random() * span);
+  }
+
   public startRun(): void {
     const cfg = this.getStageConfig();
     this.clearEntities();
@@ -352,18 +375,24 @@ export class RiverGame {
     this.world.camera.position.set(2.4, 5.7, 10.8);
     this.world.camera.lookAt(2.4, 1.2, -12);
 
+    const stageQuota = this.rollStageQuota(cfg);
+
     this.state.screen = 'playing';
     this.state.dockPhase = 'departing';
     this.state.cleared = false;
+    this.state.failReason = 'none';
     this.state.score = 0;
     this.state.highScore = this.state.highScores[this.state.stageId];
-    this.state.timeBonus = 0;
-    this.state.timeLeft = cfg.timeLimit;
+    this.state.durability = MAX_DURABILITY;
+    this.state.maxDurability = MAX_DURABILITY;
     this.state.distanceRemaining = cfg.courseDistance;
     this.state.totalDistance = cfg.courseDistance;
     this.state.combo = 0;
-    this.state.lives = 3;
+    this.state.lives = Math.ceil(MAX_DURABILITY / OBSTACLE_DAMAGE);
     this.state.trashCollected = { bottle: 0, can: 0, tire: 0 };
+    this.state.trashCollectedTotal = 0;
+    this.state.trashQuota = stageQuota;
+    this.state.quotaMet = false;
     this.state.player = { x: DOCK_MOOR_X, z: 0, vx: 0, speed: 0, invuln: 0 };
 
     this.departTimer = 0;
@@ -398,6 +427,12 @@ export class RiverGame {
     this.addTrash('bottle', -2.8, -124);
 
     this.ui.update(this.state);
+    this.ui.spawnPopup({
+      text: `ノルマ：ごみ ${stageQuota}個！`,
+      kind: 'quota',
+      screenX: window.innerWidth * 0.5,
+      screenY: Math.max(150, window.innerHeight * 0.36),
+    });
   }
 
   private addTrash(kind: TrashKind, x: number, z: number): void {
@@ -567,8 +602,8 @@ export class RiverGame {
     const boatWorldX = this.world.getRiverCenterX(0) + this.state.player.x;
     const screen = this.world.projectToScreen(new THREE.Vector3(boatWorldX, 2.5, 0));
     this.ui.spawnPopup({
-      text: '船着き場へ着岸！',
-      kind: 'dock',
+      text: this.state.quotaMet ? '船着き場へ着岸！' : 'ノルマ未達成…',
+      kind: this.state.quotaMet ? 'dock' : 'hit',
       screenX: screen.x,
       screenY: screen.y,
     });
@@ -617,7 +652,7 @@ export class RiverGame {
     }
 
     if (this.state.screen === 'gameover') {
-      if (this.state.cleared) {
+      if (this.state.dockPhase === 'moored_goal') {
         this.world.updateEnvironment(dt, 0, DOCK_MOOR_X, 5.2);
         const goalDock = this.world.ensureGoalDock();
         this.world.placeDockAtZ(goalDock, 0);
@@ -649,12 +684,14 @@ export class RiverGame {
       this.world.updateEnvironment(dt, 4.5, this.state.player.x);
       const centerX = this.world.getRiverCenterX(0);
       const riverYaw = this.world.getRiverYaw(0);
+      const damaged = this.state.failReason === 'boat_destroyed';
       this.world.boatGroup.position.set(
         centerX + this.state.player.x,
-        Math.sin(this.elapsed * 2.4) * 0.08,
+        (damaged ? -0.12 : 0) + Math.sin(this.elapsed * 2.2) * (damaged ? 0.05 : 0.08),
         0,
       );
-      this.world.boatGroup.rotation.z *= 0.92;
+      const targetRoll = damaged ? 0.24 : 0;
+      this.world.boatGroup.rotation.z += (targetRoll - this.world.boatGroup.rotation.z) * Math.min(1, dt * 4);
       this.world.boatGroup.rotation.y += (riverYaw - this.world.boatGroup.rotation.y) * Math.min(1, dt * 4);
 
       const targetAngle = Math.atan(this.world.getRiverSlope(0)) * 0.55;
@@ -740,7 +777,8 @@ export class RiverGame {
         p.vx = 0;
         p.speed = 0;
         this.state.dockPhase = 'moored_goal';
-        this.finishRun(true);
+        const quotaMet = this.state.quotaMet;
+        this.finishRun(quotaMet, quotaMet ? 'none' : 'quota_missed');
       } else {
         this.ui.update(this.state);
       }
@@ -806,9 +844,6 @@ export class RiverGame {
 
     const distStep = p.speed * dt;
     this.state.distanceRemaining = Math.max(0, this.state.distanceRemaining - distStep);
-    if (this.state.dockPhase === 'cruising') {
-      this.state.timeLeft = Math.max(0, this.state.timeLeft - dt);
-    }
 
     this.world.updateEnvironment(dt, p.speed, p.x, Math.max(5.5, p.speed));
 
@@ -877,6 +912,9 @@ export class RiverGame {
       if (!obs.hit && p.invuln <= 0 && Math.abs(obs.z) < obs.hitHalfZ && Math.abs(obs.x - p.x) < obs.hitHalfX) {
         obs.hit = true;
         this.onHitObstacle(obs);
+        if (this.state.durability <= 0) {
+          return;
+        }
       }
 
       if (obs.z > 5.0) {
@@ -905,8 +943,6 @@ export class RiverGame {
 
     if (this.state.distanceRemaining <= DOCK_APPROACH_DIST) {
       this.beginGoalDocking();
-    } else if (this.state.timeLeft <= 0) {
-      this.finishRun(false);
     }
 
     this.ui.update(this.state);
@@ -946,7 +982,13 @@ export class RiverGame {
   private onCollectTrash(item: TrashEntity): void {
     this.state.combo += 1;
     this.state.trashCollected[item.kind] += 1;
+    this.state.trashCollectedTotal += 1;
     this.state.score += item.points;
+
+    const justMetQuota = !this.state.quotaMet && this.state.trashCollectedTotal >= this.state.trashQuota;
+    if (justMetQuota) {
+      this.state.quotaMet = true;
+    }
 
     this.audio.playPickup(item.kind, this.state.combo);
     const itemWorldX = this.world.getRiverCenterX(item.z) + item.x;
@@ -961,6 +1003,16 @@ export class RiverGame {
       screenX: screen.x,
       screenY: screen.y,
     });
+
+    if (justMetQuota) {
+      this.audio.playPickup('tire', 6);
+      this.ui.spawnPopup({
+        text: 'ノルマ達成！',
+        kind: 'quota',
+        screenX: screen.x,
+        screenY: Math.max(96, screen.y - 46),
+      });
+    }
   }
 
   private onHitObstacle(obs: ObstacleEntity): void {
@@ -969,20 +1021,22 @@ export class RiverGame {
     this.slowTimer = 1.45;
     this.shakeTimer = 0.45;
     this.state.combo = 0;
-    this.state.timeLeft = Math.max(0, this.state.timeLeft - 3.0);
+    this.state.durability = Math.max(0, this.state.durability - OBSTACLE_DAMAGE);
+    this.state.lives = Math.ceil(this.state.durability / OBSTACLE_DAMAGE);
 
     const pushDir = p.x >= obs.x ? 1 : -1;
     p.vx = pushDir * 11.5;
 
     this.audio.playHit();
+    this.ui.flashDurabilityDamage();
     const boatWorldX = this.world.getRiverCenterX(0) + p.x;
     this.world.spawnSplashBurst(new THREE.Vector3(boatWorldX, 0.5, -0.6));
 
-    let hitText = 'ガツン！ -3秒';
-    if (obs.kind === 'sandbar') hitText = '座礁！ -3秒';
-    else if (obs.kind === 'bridge_pier') hitText = '橋脚に衝突！ -3秒';
-    else if (obs.kind === 'river_buoy') hitText = 'ブイに衝突！ -3秒';
-    else if (obs.kind === 'moored_barge') hitText = '作業船に衝突！ -3秒';
+    let hitText = `ガツン！ 耐久-${OBSTACLE_DAMAGE}`;
+    if (obs.kind === 'sandbar') hitText = `座礁！ 耐久-${OBSTACLE_DAMAGE}`;
+    else if (obs.kind === 'bridge_pier') hitText = `橋脚に衝突！ 耐久-${OBSTACLE_DAMAGE}`;
+    else if (obs.kind === 'river_buoy') hitText = `ブイに衝突！ 耐久-${OBSTACLE_DAMAGE}`;
+    else if (obs.kind === 'moored_barge') hitText = `作業船に衝突！ 耐久-${OBSTACLE_DAMAGE}`;
 
     const screen = this.world.projectToScreen(new THREE.Vector3(boatWorldX, 2.5, 0));
     this.ui.spawnPopup({
@@ -991,23 +1045,30 @@ export class RiverGame {
       screenX: screen.x,
       screenY: screen.y,
     });
+
+    if (this.state.durability <= 0) {
+      this.finishRun(false, 'boat_destroyed');
+    }
   }
 
-  private finishRun(cleared: boolean): void {
+  private finishRun(cleared: boolean, failReason: FailReason = 'none'): void {
     this.state.screen = 'gameover';
     this.state.cleared = cleared;
+    this.state.failReason = cleared ? 'none' : failReason;
     this.world.setBoatFlash(0);
 
     if (cleared) {
       this.state.dockPhase = 'moored_goal';
-      this.state.timeBonus = Math.round(this.state.timeLeft) * 10;
-      this.state.score += this.state.timeBonus;
       this.audio.playGoal();
       const goalDock = this.world.ensureGoalDock();
       this.world.placeDockAtZ(goalDock, 0);
       this.world.spawnGoalConfetti(this.world.getRiverCenterX(0) + DOCK_MOOR_X);
     } else {
-      this.state.timeBonus = 0;
+      if (failReason === 'quota_missed') {
+        this.state.dockPhase = 'moored_goal';
+        const goalDock = this.world.ensureGoalDock();
+        this.world.placeDockAtZ(goalDock, 0);
+      }
       this.audio.playGameOver();
     }
 
@@ -1029,6 +1090,11 @@ export class RiverGame {
 
   private bindInputs(canvas: HTMLCanvasElement): void {
     window.addEventListener('keydown', (e) => {
+      if (e.code === 'F3') {
+        e.preventDefault();
+        this.ui.toggleFpsVisible();
+        return;
+      }
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         this.keys.left = true;
       } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -1085,9 +1151,28 @@ export class RiverGame {
     });
   }
 
+  private updateFpsCounter(now: number): void {
+    if (!this.fpsInitialized) {
+      this.fpsInitialized = true;
+      this.fpsSampleStart = now;
+      this.fpsFrameCount = 0;
+      return;
+    }
+
+    this.fpsFrameCount += 1;
+    const elapsedMs = now - this.fpsSampleStart;
+    if (elapsedMs >= 250) {
+      const fps = (this.fpsFrameCount * 1000) / elapsedMs;
+      this.ui.updateFps(fps);
+      this.fpsSampleStart = now;
+      this.fpsFrameCount = 0;
+    }
+  }
+
   private loop = (now: number): void => {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.loop);
+    this.updateFpsCounter(now);
     this.timer.update(now);
     const dt = Math.min(this.timer.getDelta(), 0.05);
     if (!this.paused && dt > 0) {

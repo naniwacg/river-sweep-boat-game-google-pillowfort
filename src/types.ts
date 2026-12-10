@@ -25,6 +25,8 @@ export const WEATHERS: Record<WeatherId, WeatherConfig> = {
   rain: { id: 'rain', label: '雨', fullLabel: '雨' },
 };
 
+export type FailReason = 'none' | 'boat_destroyed' | 'quota_missed';
+
 export interface StageConfig {
   id: StageId;
   index: number;
@@ -34,8 +36,9 @@ export interface StageConfig {
   subtitle: string;
   obstacleLegend: string;
   courseDistance: number;
-  timeLimit: number;
   baseSpeed: number;
+  minQuota: number;
+  maxQuota: number;
 }
 
 export const STAGES: Record<StageId, StageConfig> = {
@@ -45,11 +48,12 @@ export const STAGES: Record<StageId, StageConfig> = {
     name: '自然の川',
     label: 'ステージ1：自然の川',
     shortLabel: 'ステージ1',
-    subtitle: '川に浮かぶごみを集めながら、岩場や中洲をよけてゴールを目指そう！',
+    subtitle: 'ノルマ分のごみを集めながら、岩場や中洲をよけてゴールを目指そう！',
     obstacleLegend: '岩場・中洲',
     courseDistance: 1200,
-    timeLimit: 75.0,
     baseSpeed: 22.5,
+    minQuota: 20,
+    maxQuota: 35,
   },
   residential: {
     id: 'residential',
@@ -57,11 +61,12 @@ export const STAGES: Record<StageId, StageConfig> = {
     name: '住宅街の川',
     label: 'ステージ2：住宅街の川',
     shortLabel: 'ステージ2',
-    subtitle: '住宅街を流れる川をクルーズ！橋脚やブイをよけてごみを回収しよう！',
+    subtitle: '住宅街の川をクルーズ！橋脚やブイをよけてノルマ分のごみを回収しよう！',
     obstacleLegend: '橋脚・ブイ',
     courseDistance: 1350,
-    timeLimit: 78.0,
     baseSpeed: 24.0,
+    minQuota: 28,
+    maxQuota: 45,
   },
   urban: {
     id: 'urban',
@@ -69,11 +74,12 @@ export const STAGES: Record<StageId, StageConfig> = {
     name: '都会の川',
     label: 'ステージ3：都会の川',
     shortLabel: 'ステージ3',
-    subtitle: '赤レンガの高架と高層ビルが並ぶ都会の川！橋脚や作業船をよけてごみを回収しよう！',
+    subtitle: '赤レンガの高架と高層ビルが並ぶ都会の川！ノルマ達成してゴールしよう！',
     obstacleLegend: '橋脚・作業船',
     courseDistance: 1500,
-    timeLimit: 80.0,
     baseSpeed: 25.5,
+    minQuota: 35,
+    maxQuota: 55,
   },
 };
 
@@ -85,7 +91,7 @@ export interface TrashCounts {
 
 export interface PopupEvent {
   text: string;
-  kind: TrashKind | 'hit' | 'dock';
+  kind: TrashKind | 'hit' | 'dock' | 'quota';
   screenX: number;
   screenY: number;
 }
@@ -98,16 +104,20 @@ export interface GameState {
   weatherLabel: string;
   dockPhase: DockPhase;
   cleared: boolean;
+  failReason: FailReason;
   score: number;
   highScore: number;
   highScores: Record<StageId, number>;
-  timeBonus: number;
-  timeLeft: number;
+  durability: number;
+  maxDurability: number;
   distanceRemaining: number;
   totalDistance: number;
   combo: number;
   lives: number;
   trashCollected: TrashCounts;
+  trashCollectedTotal: number;
+  trashQuota: number;
+  quotaMet: boolean;
   player: {
     x: number;
     z: number;
@@ -126,6 +136,7 @@ export interface GameHandle {
   selectStage(stageId: StageId): void;
   setWeather(weatherId: WeatherId): void;
   moveToTrash(): boolean;
+  moveToObstacle(): boolean;
   moveToGoal(): void;
 }
 

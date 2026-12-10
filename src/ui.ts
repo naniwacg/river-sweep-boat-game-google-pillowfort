@@ -25,11 +25,15 @@ export class GameUI {
   private hudStageLabelEl: HTMLElement;
   private hudWeatherBadgeEl: HTMLElement;
   private scoreEl: HTMLElement;
+  private quotaCardEl: HTMLElement;
+  private quotaTextEl: HTMLElement;
+  private quotaFillEl: HTMLElement;
   private comboEl: HTMLElement;
   private distanceEl: HTMLElement;
   private progressFillEl: HTMLElement;
-  private timeCardEl: HTMLElement;
-  private timeEl: HTMLElement;
+  private durabilityCardEl: HTMLElement;
+  private durabilityTextEl: HTMLElement;
+  private durabilityFillEl: HTMLElement;
   private popupsLayer: HTMLElement;
 
   private titleScreen: HTMLElement;
@@ -44,11 +48,11 @@ export class GameUI {
   private resultBadgeEl: HTMLElement;
   private resultTitleEl: HTMLElement;
   private resultSubtitleEl: HTMLElement;
+  private statQuotaEl: HTMLElement;
+  private statDurabilityEl: HTMLElement;
   private statBottlesEl: HTMLElement;
   private statCansEl: HTMLElement;
   private statTiresEl: HTMLElement;
-  private rowTimeBonusEl: HTMLElement;
-  private statBonusEl: HTMLElement;
   private statTotalEl: HTMLElement;
   private statBestEl: HTMLElement;
   private nextStageBtn: HTMLButtonElement;
@@ -57,18 +61,26 @@ export class GameUI {
 
   private muteBtn: HTMLButtonElement;
   private titleMuteBtn: HTMLButtonElement;
+  private fpsEl: HTMLElement | null;
+  private fpsVisible = true;
+  private lastRenderedFps = -1;
   private lastRenderedWeather: WeatherId | null = null;
+  private damageFlashTimer: number | null = null;
 
   constructor(actions: UIActions) {
     this.hudEl = document.getElementById('hud')!;
     this.hudStageLabelEl = document.getElementById('hud-stage-label')!;
     this.hudWeatherBadgeEl = document.getElementById('hud-weather-badge')!;
     this.scoreEl = document.getElementById('hud-score')!;
+    this.quotaCardEl = document.getElementById('quota-card')!;
+    this.quotaTextEl = document.getElementById('hud-quota')!;
+    this.quotaFillEl = document.getElementById('quota-fill')!;
     this.comboEl = document.getElementById('combo-badge')!;
     this.distanceEl = document.getElementById('hud-distance')!;
     this.progressFillEl = document.getElementById('progress-fill')!;
-    this.timeCardEl = document.getElementById('time-card')!;
-    this.timeEl = document.getElementById('hud-time')!;
+    this.durabilityCardEl = document.getElementById('durability-card')!;
+    this.durabilityTextEl = document.getElementById('hud-durability')!;
+    this.durabilityFillEl = document.getElementById('durability-fill')!;
     this.popupsLayer = document.getElementById('popups-layer')!;
 
     this.titleScreen = document.getElementById('title-screen')!;
@@ -83,11 +95,11 @@ export class GameUI {
     this.resultBadgeEl = document.getElementById('result-badge')!;
     this.resultTitleEl = document.getElementById('result-title')!;
     this.resultSubtitleEl = document.getElementById('result-subtitle')!;
+    this.statQuotaEl = document.getElementById('stat-quota')!;
+    this.statDurabilityEl = document.getElementById('stat-durability')!;
     this.statBottlesEl = document.getElementById('stat-bottles')!;
     this.statCansEl = document.getElementById('stat-cans')!;
     this.statTiresEl = document.getElementById('stat-tires')!;
-    this.rowTimeBonusEl = document.getElementById('row-time-bonus')!;
-    this.statBonusEl = document.getElementById('stat-bonus')!;
     this.statTotalEl = document.getElementById('stat-total')!;
     this.statBestEl = document.getElementById('stat-best')!;
 
@@ -97,6 +109,7 @@ export class GameUI {
 
     this.muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
     this.titleMuteBtn = document.getElementById('title-mute-btn') as HTMLButtonElement;
+    this.fpsEl = document.getElementById('fps-counter');
 
     const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 
@@ -111,10 +124,41 @@ export class GameUI {
     this.titleMuteBtn.addEventListener('click', () => actions.onToggleMute());
   }
 
+  public updateFps(fps: number): void {
+    if (!this.fpsEl) return;
+    const rounded = Math.max(0, Math.round(fps));
+    if (rounded === this.lastRenderedFps) return;
+    this.lastRenderedFps = rounded;
+    this.fpsEl.textContent = `FPS: ${rounded}`;
+    this.fpsEl.classList.toggle('fps-warn', rounded >= 30 && rounded < 50);
+    this.fpsEl.classList.toggle('fps-low', rounded < 30);
+  }
+
+  public toggleFpsVisible(): boolean {
+    this.fpsVisible = !this.fpsVisible;
+    if (this.fpsEl) {
+      this.fpsEl.classList.toggle('hidden', !this.fpsVisible);
+    }
+    return this.fpsVisible;
+  }
+
   public setMuted(muted: boolean): void {
     const icon = muted ? '🔇' : '🔊';
     this.muteBtn.textContent = icon;
     this.titleMuteBtn.textContent = icon;
+  }
+
+  public flashDurabilityDamage(): void {
+    this.durabilityCardEl.classList.remove('damage-flash');
+    void this.durabilityCardEl.offsetWidth;
+    this.durabilityCardEl.classList.add('damage-flash');
+    if (this.damageFlashTimer !== null) {
+      window.clearTimeout(this.damageFlashTimer);
+    }
+    this.damageFlashTimer = window.setTimeout(() => {
+      this.durabilityCardEl.classList.remove('damage-flash');
+      this.damageFlashTimer = null;
+    }, 420);
   }
 
   public update(state: GameState): void {
@@ -150,6 +194,14 @@ export class GameUI {
         this.hudWeatherBadgeEl.innerHTML = `${WEATHER_ICONS[state.weatherId]}<span>${weatherCfg.label}</span>`;
       }
       this.scoreEl.textContent = state.score.toLocaleString();
+
+      this.quotaTextEl.innerHTML = `${state.trashCollectedTotal}<span class="hud-unit"> / ${state.trashQuota}個</span>`;
+      const quotaPct = state.trashQuota > 0
+        ? Math.min(100, Math.max(0, (state.trashCollectedTotal / state.trashQuota) * 100))
+        : 100;
+      this.quotaFillEl.style.width = `${quotaPct.toFixed(1)}%`;
+      this.quotaCardEl.classList.toggle('quota-met', state.quotaMet);
+
       if (state.combo >= 2) {
         this.comboEl.textContent = `${state.combo}連続！`;
         this.comboEl.classList.add('visible');
@@ -165,9 +217,13 @@ export class GameUI {
       );
       this.progressFillEl.style.width = `${pct.toFixed(1)}%`;
 
-      const t = Math.max(0, state.timeLeft);
-      this.timeEl.innerHTML = `${t.toFixed(1)}<span class="hud-unit">秒</span>`;
-      this.timeCardEl.classList.toggle('low-time', t <= 15);
+      const hp = Math.max(0, Math.round(state.durability));
+      const maxHp = Math.max(1, Math.round(state.maxDurability));
+      const hpPct = Math.min(100, Math.max(0, (hp / maxHp) * 100));
+      this.durabilityTextEl.innerHTML = `${hp}<span class="hud-unit"> / ${maxHp}</span>`;
+      this.durabilityFillEl.style.width = `${hpPct.toFixed(1)}%`;
+      this.durabilityCardEl.classList.toggle('mid-durability', hpPct > 25 && hpPct <= 50);
+      this.durabilityCardEl.classList.toggle('low-durability', hpPct <= 25);
       return;
     }
 
@@ -178,22 +234,30 @@ export class GameUI {
       this.retryBtn.classList.toggle('secondary-btn', canAdvance);
 
       if (state.cleared) {
-        this.resultBadgeEl.textContent = `${cfg.label}（${weatherCfg.label}） クリーン達成！`;
+        this.resultBadgeEl.textContent = `${cfg.label}（${weatherCfg.label}） ノルマ達成！`;
         this.resultTitleEl.textContent = 'ステージクリア！';
         this.resultSubtitleEl.textContent =
           state.stageId === 'nature'
-            ? '船着き場に到着！次は住宅街の川をきれいにしよう！'
+            ? 'ノルマを達成して着岸！次は住宅街の川をきれいにしよう！'
             : state.stageId === 'residential'
-              ? '船着き場に到着！次は都会の川をきれいにしよう！'
-              : '船着き場に到着！都会の川もピカピカになりました！';
-        this.rowTimeBonusEl.style.display = 'flex';
-        this.statBonusEl.textContent = `+${state.timeBonus.toLocaleString()}`;
+              ? 'ノルマを達成して着岸！次は都会の川をきれいにしよう！'
+              : 'ノルマを達成して着岸！都会の川もピカピカになりました！';
+      } else if (state.failReason === 'quota_missed') {
+        const shortage = Math.max(1, state.trashQuota - state.trashCollectedTotal);
+        this.resultBadgeEl.textContent = `${cfg.label}（${weatherCfg.label}） ノルマ未達成`;
+        this.resultTitleEl.textContent = 'ノルマ未達成…';
+        this.resultSubtitleEl.textContent = `船着き場に到着しましたが、ごみが あと ${shortage} 個 足りませんでした！`;
       } else {
-        this.resultBadgeEl.textContent = `${cfg.label}（${weatherCfg.label}） クルーズ終了`;
-        this.resultTitleEl.textContent = 'タイムアップ';
-        this.resultSubtitleEl.textContent = `ゴールまであと ${Math.ceil(state.distanceRemaining)}m でした！`;
-        this.rowTimeBonusEl.style.display = 'none';
+        this.resultBadgeEl.textContent = `${cfg.label}（${weatherCfg.label}） ゲームオーバー`;
+        this.resultTitleEl.textContent = '船が破損しました！';
+        this.resultSubtitleEl.textContent = `耐久値が 0 になりました（ゴールまであと ${Math.ceil(state.distanceRemaining)}m）`;
       }
+      this.statQuotaEl.textContent = `${state.trashCollectedTotal} / ${state.trashQuota} 個（${state.quotaMet ? '達成' : '未達成'}）`;
+      this.statQuotaEl.classList.toggle('quota-ok', state.quotaMet);
+      this.statQuotaEl.classList.toggle('quota-ng', !state.quotaMet);
+      this.statDurabilityEl.textContent = `${Math.max(0, Math.round(state.durability))} / ${Math.round(state.maxDurability)}`;
+      this.statDurabilityEl.classList.toggle('quota-ok', state.durability > 50);
+      this.statDurabilityEl.classList.toggle('quota-ng', state.durability <= 0);
       this.statBottlesEl.textContent = `${state.trashCollected.bottle} 個`;
       this.statCansEl.textContent = `${state.trashCollected.can} 個`;
       this.statTiresEl.textContent = `${state.trashCollected.tire} 個`;
@@ -206,7 +270,9 @@ export class GameUI {
     const el = document.createElement('div');
     el.className = `score-popup ${evt.kind}`;
     el.textContent = evt.text;
-    el.style.left = `${Math.round(evt.screenX)}px`;
+    const margin = Math.min(130, window.innerWidth * 0.22);
+    const clampedX = Math.max(margin, Math.min(window.innerWidth - margin, Math.round(evt.screenX)));
+    el.style.left = `${clampedX}px`;
     el.style.top = `${Math.round(evt.screenY)}px`;
     this.popupsLayer.appendChild(el);
     window.setTimeout(() => {
